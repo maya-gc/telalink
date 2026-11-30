@@ -65,10 +65,11 @@ function whichAll(platform, run) {
 export function findCloudflared({ platform = process.platform, env = process.env, run = spawnSync, exists = existsSync, runtimeDir = RUNTIME_DIR } = {}) {
   const candidates = [];
   if (env.CLOUDFLARED_PATH) candidates.push(env.CLOUDFLARED_PATH);
+  // Primeiro o da propria pasta do TelaLink (.runtime); o do sistema so na falta dele.
+  // A assinatura de qualquer um e conferida de novo abaixo, no Windows.
+  if (runtimeDir) candidates.push(join(runtimeDir, platform === 'win32' ? 'cloudflared.exe' : 'cloudflared'));
   candidates.push(...whichAll(platform, run));
   if (platform === 'win32') candidates.push(...windowsCandidates(env));
-  // Por ultimo, o baixado pelo proprio TelaLink (assinatura conferida de novo abaixo, no Windows).
-  if (runtimeDir) candidates.push(join(runtimeDir, platform === 'win32' ? 'cloudflared.exe' : 'cloudflared'));
   const unique = [...new Set(candidates)].filter((p) => exists(p));
   if (!unique.length) return null;
 

@@ -91,3 +91,124 @@ jobs:
         env:
           TUNNEL: "0"
         run: '"$TL_NODE" scripts/selfcheck.js'
+
+  # ---------------------------------------------------------------------------
+  #  O Iniciar.bat de verdade, no cmd do Windows, numa pasta com nome "dificil".
+  #  Regressao de "o CMD abre e fecha na hora": um ")" ou "&" no caminho
+  #  (ex.: "TelaLink-main (1)", que o Windows cria ao baixar o zip de novo)
+  #  quebrava o inicializador antes de mostrar qualquer mensagem.
+  # ---------------------------------------------------------------------------
+  inicializador-windows:
+    name: Iniciar.bat em pasta "TelaLink-main (1) & teste"
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Copia o projeto para uma pasta com ( ) & e espaco
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'TelaLink-main (1) & teste'
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          Get-ChildItem -Force | Where-Object { $_.Name -ne '.git' } | Copy-Item -Destination $dir -Recurse -Force
+          "TL_DIR=$dir" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          # Um .cmd sem caracteres especiais no proprio caminho chama o .bat (como o duplo clique).
+          function Wrapper($name, $bat) { Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP $name) -Value "@call `"$bat`"" -Encoding ascii }
+          Wrapper 'iniciar.cmd' (Join-Path $dir 'Iniciar.bat')
+          Wrapper 'diagnostico.cmd' (Join-Path $dir 'Diagnostico.bat')
+
+      - name: "Evidencia: o Iniciar.bat ANTERIOR quebrava nesta pasta"
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $old = Join-Path $env:RUNNER_TEMP 'antigo (1) & teste'
+          Copy-Item -Recurse -LiteralPath $env:TL_DIR -Destination $old
+          $txt = (git show e794c12:Iniciar.bat) -join "`r`n"
+          Set-Content -LiteralPath (Join-Path $old 'Iniciar.bat') -Value $txt -Encoding ascii
+          Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'antigo.cmd') -Value "@call `"$(Join-Path $old 'Iniciar.bat')`"" -Encoding ascii
+          $p = Start-Process cmd.exe -ArgumentList '/d', '/c', (Join-Path $env:RUNNER_TEMP 'antigo.cmd') -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP 'antigo.out') -RedirectStandardError (Join-Path $env:RUNNER_TEMP 'antigo.err')
+          $done = $p.WaitForExit(30000)
+          if (-not $done) { $p.Kill($true) }
+          $out = (Get-Content -Raw (Join-Path $env:RUNNER_TEMP 'antigo.out')) + (Get-Content -Raw (Join-Path $env:RUNNER_TEMP 'antigo.err'))
+          Write-Host $out
+          if ($done -and $out -notmatch 'Preparando') { Write-Host "::notice::Versao anterior: o cmd saiu na hora, sem mostrar nenhuma etapa (codigo $($p.ExitCode)) - era o 'abre e fecha'." }
+          else { Write-Host '::notice::Versao anterior chegou a mostrar as etapas nesta pasta.' }
+
+      - name: Iniciar.bat (conferencia) - baixa o Node.js para .runtime e grava o log
+        shell: pwsh
+        env:
+          TL_KEEP: /c
+          TL_ONLY_CHECK: "1"
+          NO_OPEN: "1"
+          PSModulePath: ''
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          & cmd.exe /d /c (Join-Path $env:RUNNER_TEMP 'iniciar.cmd')
+          $code = $LASTEXITCODE
+          $log = Get-Content -Raw -LiteralPath (Join-Path $env:TL_DIR 'logs\iniciar.log')
+          Write-Host "---- logs\iniciar.log"; Write-Host $log
+          if ($code -ne 0) { Write-Host "::error::Iniciar.bat saiu com codigo $code"; exit 1 }
+          foreach ($m in 'arquivos do programa: ok', 'node: v', 'TL_ONLY_CHECK: tudo pronto') { if ($log -notmatch [regex]::Escape($m)) { Write-Host "::error::log sem '$m'"; exit 1 } }
+          $node = Get-Content -Raw -LiteralPath (Join-Path $env:TL_DIR '.runtime\node-path.txt')
+          if ($node -notlike "$env:TL_DIR*") { Write-Host "::error::Node.js fora da pasta do TelaLink: $node"; exit 1 }
+          if (-not (Test-Path -LiteralPath (Join-Path $env:TL_DIR 'logs\instalar-node.log'))) { Write-Host '::error::sem logs\instalar-node.log'; exit 1 }
+          Write-Host "::notice::Iniciar.bat ok numa pasta com ( ) & e espaco; Node.js em $node"
+
+      - name: Iniciar.bat (de verdade) - o servidor sobe e responde
+        shell: pwsh
+        env:
+          TL_KEEP: /c
+          NO_OPEN: "1"
+          TUNNEL: "0"
+          PSModulePath: ''
+        run: |
+          $p = Start-Process cmd.exe -ArgumentList '/d', '/c', (Join-Path $env:RUNNER_TEMP 'iniciar.cmd') -PassThru -NoNewWindow
+          $ok = $false
+          for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
+            Start-Sleep 2
+            try { $ok = (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/health -TimeoutSec 3).StatusCode -eq 200 } catch {}
+          }
+          Get-CimInstance Win32_Process -Filter "Name='node.exe'" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          $p.WaitForExit(15000) | Out-Null
+          $log = Get-Content -Raw -LiteralPath (Join-Path $env:TL_DIR 'logs\iniciar.log')
+          Write-Host "---- logs\iniciar.log"; Write-Host $log
+          if (-not $ok) { Write-Host '::error::o servidor nao respondeu em http://127.0.0.1:8080/health'; exit 1 }
+          if ($log -notmatch 'Painel') { Write-Host '::error::a saida do servidor nao foi para o log'; exit 1 }
+
+      - name: Aberto de dentro do .zip (sem os arquivos) - explica em vez de fechar
+        shell: pwsh
+        env:
+          TL_KEEP: /c
+        run: |
+          $z = Join-Path $env:RUNNER_TEMP 'zip (1) & so o bat'
+          New-Item -ItemType Directory -Path $z | Out-Null
+          Copy-Item -LiteralPath (Join-Path $env:TL_DIR 'Iniciar.bat') -Destination $z
+          Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'zip.cmd') -Value "@call `"$(Join-Path $z 'Iniciar.bat')`"" -Encoding ascii
+          $out = & cmd.exe /d /c (Join-Path $env:RUNNER_TEMP 'zip.cmd') 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $out
+          if ($code -ne 1 -or $out -notmatch 'Extrair tudo') { Write-Host "::error::esperava a explicacao do .zip (codigo $code)"; exit 1 }
+
+      - name: Diagnostico.bat gera logs\diagnostico.txt
+        shell: pwsh
+        env:
+          TL_KEEP: /c
+          PSModulePath: ''
+        run: |
+          & cmd.exe /d /c (Join-Path $env:RUNNER_TEMP 'diagnostico.cmd')
+          $f = Join-Path $env:TL_DIR 'logs\diagnostico.txt'
+          if (-not (Test-Path -LiteralPath $f)) { Write-Host '::error::sem logs\diagnostico.txt'; exit 1 }
+          $d = Get-Content -Raw -LiteralPath $f
+          Write-Host $d
+          foreach ($m in 'windows:', '== Arquivos do programa', 'ok (', '== Autoteste', 'resultado: ok', 'logs/iniciar.log') { if ($d -notmatch [regex]::Escape($m)) { Write-Host "::error::diagnostico sem '$m'"; exit 1 } }
+          if ($d -match [regex]::Escape($env:USERPROFILE)) { Write-Host '::error::diagnostico mostra a pasta do usuario'; exit 1 }
+
+      - name: Guardar logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-inicializador-windows
+          path: ${{ env.TL_DIR }}/logs
+          if-no-files-found: ignore

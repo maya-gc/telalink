@@ -1,5 +1,32 @@
 # Histórico de versões
 
+## 2.8.1 — 2026-11-30
+
+### Corrigido
+- **"Cliquei no Iniciar.bat, o CMD abriu e fechou na hora."**
+  - Causa: o inicializador se reabria (para a janela não fechar) dentro de um bloco `( … )` do cmd, com o caminho da pasta sem aspas por dentro. Se o nome da pasta tinha `)` ou `&`, o bloco quebrava e o cmd fechava antes de mostrar qualquer mensagem. Exemplos: `TelaLink-main (1)`, que o Windows cria quando o zip é baixado de novo, ou `C:\Users\Ana (Casa)`.
+  - Agora os três `.bat` não usam mais blocos e põem todo caminho entre aspas.
+  - Testes estáticos barram a volta desse erro. No CI, o `Iniciar.bat` roda de verdade no cmd do Windows numa pasta `TelaLink-main (1) & teste`.
+- O `Diagnostico.bat` tinha o mesmo problema, e também um `)` dentro de uma mensagem que quebrava a etapa do link externo.
+
+### Novo
+- **Tudo na pasta do TelaLink:** usa sempre o Node.js e o cloudflared baixados para `.runtime`. Os instalados no computador só entram como plano B, se o download falhar por rede; falha de SHA-256 ou de assinatura nunca cai no plano B.
+- **A janela nunca fecha sozinha e explica cada erro:**
+  - aberto de dentro do .zip;
+  - pasta sem permissão de gravação;
+  - PowerShell ausente;
+  - sem internet ou conexão segura bloqueada;
+  - Node.js removido ou bloqueado pelo antivírus;
+  - porta ocupada;
+  - servidor que caiu.
+- **Logs** na pasta `logs\`, sem PIN, chave do link nem tokens, e fora do repositório:
+  - `iniciar.log`, com cada etapa, data e hora, e o anterior guardado como `iniciar-anterior.log`;
+  - `instalar-node.log`;
+  - a saída do servidor, incluindo erros inesperados.
+  - Rotação acima de 5 MB.
+- **`Diagnostico.bat`** gera `logs\diagnostico.txt`, um arquivo só para mandar a quem ajuda. Ele reúne sistema, arquivos, `.runtime`, cloudflared, portas, internet, autoteste e as últimas linhas dos logs, e mostra a pasta do usuário como `%USERPROFILE%`.
+- macOS/Linux: `iniciar-mac-linux.sh` também grava `logs/iniciar.log`.
+
 ## 2.8.0 — 2026-11-26
 
 ### Corrigido

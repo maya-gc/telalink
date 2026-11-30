@@ -16,6 +16,7 @@
 | Celular | `celular` | Emulação de Pixel 7 e iPhone 13 com toque: PIN legível, botões ≥ 44 px, sem rolagem lateral, um toque mostra/esconde os controles, dois toques = tela cheia | Cada envio (CI) |
 | Segurança | `seguranca` | Ataques reais ao servidor: IP forjado, PIN, inundação, conexões, ping de vida, quadros aleatórios, cabeçalhos | Cada envio (CI) |
 | Instalação | `instalador` + workflow `instalador` | Contra servidor falso: instala e recusa arquivo adulterado. No workflow: downloads REAIS de nodejs.org e GitHub nos 3 sistemas | Cada envio e semanal |
+| Inicializador Windows | workflow `instalador` › `inicializador-windows` + `arquivos`, `logs` | O `Iniciar.bat` de verdade no cmd do Windows, numa pasta `TelaLink-main (1) & teste`: baixa o Node.js para `.runtime`, grava os logs e sobe o servidor. Aberto sem os arquivos (como de dentro do .zip), explica em vez de fechar. `Diagnostico.bat` gera `logs\diagnostico.txt` sem a pasta do usuário. Regras estáticas: sem blocos `( )` e com caminhos sempre entre aspas | Cada envio e semanal |
 | Navegadores | `navegadores` + `safari-real.mjs` (workflow `navegadores`) | Firefox, WebKit, Edge, Chrome, Brave e Safari real: assistir (direta e retransmissão) e transmitir | Cada envio e semanal |
 | Rede | `lab/` | Transmissor e espectadores em redes isoladas com NAT/firewall reais | Envio na `main`, PR e semanal |
 | Manual | Este documento | Rede de celular real, outro PC | Antes de cada versão |

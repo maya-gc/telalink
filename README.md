@@ -17,6 +17,14 @@ Na **primeira vez**, o `Iniciar.bat` baixa sozinho o que falta — o **Node.js**
 
 A janela preta fica aberta de propósito: ela é o servidor.
 
+### A janela abre e fecha? Deu erro?
+
+- **Extraia o .zip antes** (botão direito → *Extrair tudo…*). Aberto de dentro do .zip, o `Iniciar.bat` agora explica isso, em vez de fechar.
+- A janela **não fecha mais sozinha**: se algo falhar, ela diz o que aconteceu e o que fazer.
+- Tudo o que acontece fica registrado em `logs\iniciar.log`, sem PIN, chave ou tokens. Os logs ficam só no seu PC e não vão para o GitHub.
+- Para pedir ajuda, rode o **`Diagnostico.bat`**: ele gera **`logs\diagnostico.txt`**, um arquivo só para mandar a quem está ajudando.
+- Tudo fica **na pasta do TelaLink** (`.runtime`): ele usa o próprio Node.js e o próprio cloudflared, não os que estiverem instalados no computador. Os do computador só entram como plano B, se não der para baixar.
+
 ### Durante a transmissão
 
 | Controle | O que faz |
@@ -45,7 +53,7 @@ Tudo tem padrão bom; só abra se quiser mudar: qualidade, quadros por segundo (
 |---|---|
 | `Iniciar.bat` | Baixa o que falta (1ª vez), autoteste, sobe o servidor, abre o painel e o link externo |
 | `Testar.bat` | Roda a bateria completa de testes |
-| `Diagnostico.bat` | Mostra o que está faltando se algo der errado |
+| `Diagnostico.bat` | Junta tudo o que ajuda a achar o problema em `logs\diagnostico.txt` |
 
 macOS/Linux: `./iniciar-mac-linux.sh` — também baixa sozinho o Node.js e o cloudflared oficiais (sem `sudo`).
 
@@ -112,7 +120,7 @@ Em ⚙ Configurações → **Opções avançadas de conexão** é possível esco
 ## Testes
 
 ```
-npm test                 # 288 testes: unidade, integração, segurança, E2E com navegador real
+npm test                 # 303 testes: unidade, integração, segurança, E2E com navegador real
 npm run test:coverage    # idem, com cobertura mínima obrigatória
 npm run lab              # laboratório de redes isoladas (Linux, root)
 ```

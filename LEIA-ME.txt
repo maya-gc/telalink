@@ -19,9 +19,15 @@ TELALINK - uso rapido
 Video do YouTube saindo preto? Compartilhe a "Aba" do video em vez
 da "Janela". Filmes protegidos (DRM) sempre saem pretos.
 
+A janela abriu e fechou, ou deu erro?
+   - Extraia o .zip antes (botao direito, "Extrair tudo...").
+   - Se der erro, a janela fica aberta e explica o que fazer.
+   - Para pedir ajuda: rode o Diagnostico.bat e mande o arquivo
+     logs\diagnostico.txt (nao tem PIN, chave nem senhas).
+
 Outros arquivos:
    Testar.bat       roda os testes automaticos
-   Diagnostico.bat  mostra o que esta faltando, se algo der errado
+   Diagnostico.bat  gera logs\diagnostico.txt para pedir ajuda
 
 Seguranca: tudo e criptografado de ponta a ponta. Quem recebe o
 link so consegue ASSISTIR, e so com o PIN. O painel e as

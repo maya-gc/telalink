@@ -83,8 +83,13 @@ describe('Localizar e verificar o cloudflared', () => {
   });
 
   test('Linux/macOS: usa o cloudflared do sistema (instalado pelo gerenciador de pacotes)', () => {
-    const r = findCloudflared({ platform: 'linux', env: {}, run: fakeRun({ where: ['/usr/bin/cloudflared'] }), exists: () => true });
+    const r = findCloudflared({ platform: 'linux', env: {}, run: fakeRun({ where: ['/usr/bin/cloudflared'] }), exists: (p) => p === '/usr/bin/cloudflared', runtimeDir: '/tl/.runtime' });
     assert.deepEqual(r, { path: '/usr/bin/cloudflared', verified: false, signer: null });
+  });
+
+  test('o cloudflared da pasta do TelaLink (.runtime) vem antes do instalado no sistema', () => {
+    const r = findCloudflared({ platform: 'linux', env: {}, run: fakeRun({ where: ['/usr/bin/cloudflared'] }), exists: () => true, runtimeDir: '/tl/.runtime' });
+    assert.equal(r.path, join('/tl/.runtime', 'cloudflared'));
   });
 
   test('falha ao rodar o PowerShell vira motivo claro (nunca "valido")', () => {

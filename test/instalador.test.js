@@ -136,7 +136,20 @@ describe('Node.js portatil no Linux/macOS (instalar-node.sh)', { skip: process.p
     assert.ok(!existsSync(join(dest, 'node')), 'nada instalado');
   });
 
-  test('ja tem Node.js 20+: usa o do sistema, sem baixar nada', async (t) => {
+  test('Node.js ja na pasta .runtime: usa ele, mesmo com outro instalado no sistema', async (t) => {
+    const dest = mkdtempSync(join(tmpdir(), 'tl-rt-'));
+    t.after(() => rmSync(dest, { recursive: true, force: true }));
+    mkdirSync(join(dest, 'node', 'bin'), { recursive: true });
+    copyFileSync(process.execPath, join(dest, 'node', 'bin', 'node'));
+    const r = await runAsync('bash', ['-c', 'trap "" PIPE; exec bash "$0"', join(ROOT, 'scripts', 'instalar-node.sh')], {
+      env: { ...process.env, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, TELALINK_RUNTIME: dest, TELALINK_NODE_DIST: 'http://127.0.0.1:9' },
+    });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /Node.js do TelaLink/);
+    assert.equal(readFileSync(join(dest, 'node-path.txt'), 'utf8'), join(dest, 'node', 'bin', 'node'), 'tudo na pasta do TelaLink');
+  });
+
+  test('sem internet e com Node.js 20+ no sistema: usa o do sistema como plano B', async (t) => {
     const dest = mkdtempSync(join(tmpdir(), 'tl-rt-'));
     t.after(() => rmSync(dest, { recursive: true, force: true }));
     const r = await runAsync('bash', ['-c', 'trap "" PIPE; exec bash "$0"', join(ROOT, 'scripts', 'instalar-node.sh')], {

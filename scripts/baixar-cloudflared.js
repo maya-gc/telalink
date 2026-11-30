@@ -114,10 +114,9 @@ if (isMain) {
   const argv = process.argv.slice(2);
   const dest = argv.includes('--dest') ? argv[argv.indexOf('--dest') + 1] : join(ROOT, '.runtime');
   const force = argv.includes('--force');
+  // Tudo na pasta do TelaLink: baixa para .runtime mesmo que exista outro no sistema.
   const local = join(dest, binaryName());
-  let found = null;
-  try { found = findCloudflared(); } catch { found = null; }
-  if (!force && (found || existsSync(local))) {
+  if (!force && existsSync(local)) {
     const v = existsSync(join(dest, 'cloudflared-version.txt')) ? readFileSync(join(dest, 'cloudflared-version.txt'), 'utf8') : '';
     console.log(`        Link externo: Cloudflare pronto${v ? ` (${v})` : ''}.`);
   } else if (process.env.TUNNEL === '0') {
@@ -126,7 +125,9 @@ if (isMain) {
     try { await download({ dest }); }
     catch (err) {
       console.log(`        [AVISO] cloudflared nao foi baixado: ${err.message}`);
-      console.log('        Sem problema: o link externo usa o SSH do sistema.');
+      let other = null;
+      try { other = findCloudflared(); } catch { other = null; }
+      console.log(other ? '        Sem problema: usa o cloudflared ja instalado no computador.' : '        Sem problema: o link externo usa o SSH do sistema.');
     }
   }
 }

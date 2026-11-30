@@ -38,8 +38,37 @@ for (const file of bats) {
     });
   });
 
-  test(`${file}: se reabre com cmd /k (janela nunca fecha sozinha)`, () => {
-    assert.match(text, /cmd \/k ""%~f0" __run"/);
+  test(`${file}: se reabre com cmd /k (janela nunca fecha sozinha), sem bloco ( )`, () => {
+    assert.match(text, /^if \/i "%~1"=="__run" goto :main$/m);
+    assert.match(text, /^if not defined TL_KEEP set "TL_KEEP=\/k"$/m);
+    assert.match(text, /^cmd %TL_KEEP% call "%~f0" __run$/m);
+    // A forma antiga, dentro de um bloco, quebrava com ")" no nome da pasta.
+    assert.doesNotMatch(text, /""%~f0"/);
+  });
+
+  // Regressao da janela que "abre e fecha na hora": num bloco ( ... ) do cmd, um
+  // ")" ou "&" no caminho da pasta (ex.: "TelaLink-main (1)") fora de aspas
+  // encerra o bloco e o script morre. Regra: nenhum bloco ( ) - so os conjuntos
+  // do "for ... in (...)" - e nenhum caminho sem aspas.
+  const code = lines.map((l, i) => [i + 1, l]).filter(([, l]) => !/^\s*(rem\b|::|:\w)/i.test(l) && l.trim());
+  const unquote = (l) => l.replace(/"[^"]*"/g, '""').replace(/\^./g, '');
+  test(`${file}: nenhum bloco ( ) (fecha a janela com ")" no nome da pasta)`, () => {
+    for (const [n, line] of code) {
+      let l = unquote(line).replace(/\becho\(/gi, 'echo ');
+      if (/\bfor\b/i.test(l)) l = l.replace(/\bin\s*\((?:'[^']*'|[^()])*\)/i, 'in X');
+      assert.doesNotMatch(l, /[()]/, `linha ${n}: ${line.trim()}`);
+    }
+  });
+
+  test(`${file}: caminhos sempre entre aspas (pasta com espaco, & ou ")")`, () => {
+    for (const [n, line] of code) {
+      const l = unquote(line);
+      assert.doesNotMatch(l, /%~(?:dp|f)0|%TL_(?:NODE|LOG|LOGS|OUT)%/i, `linha ${n}: ${line.trim()}`);
+    }
+  });
+
+  test(`${file}: todo "call :rotulo" tem o rotulo definido`, () => {
+    for (const [, label] of text.matchAll(/call\s+:(\w+)/gi)) assert.match(text, new RegExp(`^:${label}\\b`, 'im'), `rotulo :${label} nao existe`);
   });
 
   test(`${file}: todo "goto :rotulo" tem o rotulo definido`, () => {

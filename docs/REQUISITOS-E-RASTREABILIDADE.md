@@ -40,6 +40,7 @@ Legenda: **RF** funcional · **RS** segurança · **RD** desempenho/robustez · 
 | RF-31 | Somar microfone ou dispositivo de som, com volume e liga/desliga ao vivo | `som.test.js` |
 | RF-32 | Brave/WebRTC restrito em qualquer lado: imagem em poucos segundos pela retransmissão, conexão direta mantida quando possível, aviso no painel | `brave.test.js` |
 | RF-33 | Quem assiste vê as etapas da conexão, o que fazer quando trava e pode copiar um diagnóstico sem segredos | `brave.test.js` |
+| RF-38 | Inicializador do Windows nunca fecha sozinho (inclusive em pasta com `(1)`, `&` e espaço), explica cada erro, usa só o que baixou para a pasta do TelaLink e grava logs sem segredos; `Diagnostico.bat` gera um arquivo para pedir ajuda | `arquivos.test.js`, `logs.test.js`, `instalador.test.js`, workflow `instalador` › Iniciar.bat em pasta "TelaLink-main (1) & teste" |
 | RF-35 | Imagem em ritmo constante mesmo com a rede engasgando: sem congelar e "correr" depois (buffer de reprodução, banda pelo atraso medido por quem assiste, buffer maior na conexão direta) | `fluidez.test.js`, `media.test.js` › fluidez |
 | RF-36 | Mesmo link e PIN entre recarregar, recomeçar e reabrir o programa; quem assiste entra de novo; "Gerar link novo" desativa o antigo | `link.test.js`, `server.test.js`, `acesso.test.js` |
 | RF-37 | Endereço fixo opcional (túnel nomeado da Cloudflare) com token protegido, fora da linha de comando | `tunnel-manager.test.js` › Endereço fixo |

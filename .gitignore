@@ -7,3 +7,6 @@ coverage/
 lab-results/
 relatorio-testes.xml
 .runtime/
+
+# Registros do inicializador e do servidor (ficam so no PC)
+logs/

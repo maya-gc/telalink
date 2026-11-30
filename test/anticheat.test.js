@@ -56,7 +56,10 @@ test('nada que mexa em outros processos, teclado, mouse ou memoria', () => {
 
 test('so executa programas de uma lista fixa (todos assinados pelo fabricante)', () => {
   // Cada chamada spawn/spawnSync: o comando tem que ser um destes.
-  const permitidos = new Set(["'powershell.exe'", 'ps', "'where'", "'which'", "platform === 'win32' ? 'where' : 'which'", "'tar'", "'codesign'", "'net'", 'cmd', 'this.bin']);
+  // process.execPath = o proprio node.exe (assinado pela OpenJS), usado para rodar os
+  // scripts do TelaLink com log (scripts/executar.js) e o diagnostico.
+  const permitidos = new Set(["'powershell.exe'", 'ps', "'where'", "'which'", "platform === 'win32' ? 'where' : 'which'", "process.platform === 'win32' ? 'where' : 'which'",
+    "'tar'", "'codesign'", "'net'", 'cmd', 'this.bin', 'process.execPath']);
   const achados = [];
   for (const f of code.filter((x) => /\.(js|mjs)$/.test(x) && !x.includes('vendor'))) {
     for (const m of read(f).matchAll(/\bspawn(?:Sync)?\(\s*([^,]+),/g)) achados.push([relative(ROOT, f), m[1].trim()]);

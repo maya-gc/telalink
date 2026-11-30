@@ -14,7 +14,7 @@
 // =============================================================================
 
 import http from 'node:http';
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, statSync, readFileSync } from 'node:fs';
 import { randomUUID, randomInt, randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import { extname, join, normalize, sep, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -560,6 +560,15 @@ function openBrowser(url) {
 // -----------------------------------------------------------------------------
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
+  // Erro inesperado: mensagem clara (e no log, via scripts/executar.js), nunca silencio.
+  const crash = (kind) => (err) => {
+    console.error(`\n  [ERRO] Falha inesperada no TelaLink (${kind}): ${err?.stack || err}`);
+    console.error('  Rode o Diagnostico.bat e mande o arquivo logs\\diagnostico.txt para quem ajuda.\n');
+    process.exit(1);
+  };
+  process.on('uncaughtException', crash('excecao'));
+  process.on('unhandledRejection', crash('promessa'));
+  console.log(`  TelaLink ${JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version}, Node.js ${process.version}, ${process.platform}/${process.arch}`);
   const { TunnelManager } = await import('./tunnel-manager.js');
   const { SettingsStore } = await import('./settings.js');
   const { IceProvider } = await import('./turn.js');

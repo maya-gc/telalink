@@ -1,37 +1,40 @@
 @echo off
-if /i not "%~1"=="__run" (
-  cmd /k ""%~f0" __run"
-  exit /b
-)
+REM TelaLink - roda a bateria de testes automaticos (para quem desenvolve).
+REM ATENCAO ao editar: nada de blocos "( ... )" com o caminho da pasta.
+if /i "%~1"=="__run" goto :main
+if not defined TL_KEEP set "TL_KEEP=/k"
+cmd %TL_KEEP% call "%~f0" __run
+exit /b
+
+:main
 title Testes - TelaLink
 cd /d "%~dp0"
-
 set "TL_NODE="
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\instalar-node.ps1"
-if not errorlevel 1 if exist "%~dp0.runtime\node-path.txt" set /p TL_NODE=<"%~dp0.runtime\node-path.txt"
-if not defined TL_NODE for /f "delims=" %%n in ('where node 2^>nul') do if not defined TL_NODE set "TL_NODE=%%n"
+if not exist "%~dp0logs" mkdir "%~dp0logs" >nul 2>nul
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\instalar-node.ps1" -Log "%~dp0logs\instalar-node.log"
+if exist "%~dp0.runtime\node-path.txt" set /p TL_NODE=<"%~dp0.runtime\node-path.txt"
 if not defined TL_NODE goto :sem_node
 
 echo.
 echo   Rodando a bateria de testes automaticos...
-echo   (os testes com navegador real rodam se o Playwright estiver instalado)
+echo   - os testes com navegador real rodam se o Playwright estiver instalado
 echo.
-"%TL_NODE%" --test --test-concurrency=1 --test-reporter=spec "test/*.test.js"
+"%TL_NODE%" "%~dp0scripts\executar.js" "%~dp0logs\testes.log" --test --test-concurrency=1 --test-reporter=spec "test/*.test.js"
 if errorlevel 1 goto :falhou
 
 echo.
 echo   ================================================
 echo     TODOS OS TESTES PASSARAM
 echo   ================================================
-goto :eof
+exit /b 0
 
 :falhou
 echo.
 echo   ================================================
-echo     ALGUM TESTE FALHOU - veja os detalhes acima
+echo     ALGUM TESTE FALHOU - veja acima ou logs\testes.log
 echo   ================================================
-goto :eof
+exit /b 1
 
 :sem_node
 echo   [ERRO] Node.js nao encontrado. Rode o Iniciar.bat primeiro.
-goto :eof
+exit /b 1
