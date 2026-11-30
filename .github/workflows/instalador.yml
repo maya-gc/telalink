@@ -123,18 +123,22 @@ jobs:
         shell: pwsh
         continue-on-error: true
         run: |
+          $ErrorActionPreference = 'Continue'; $PSNativeCommandUseErrorActionPreference = $false
           $old = Join-Path $env:RUNNER_TEMP 'antigo (1) & teste'
           Copy-Item -Recurse -LiteralPath $env:TL_DIR -Destination $old
           $txt = (git show e794c12:Iniciar.bat) -join "`r`n"
           Set-Content -LiteralPath (Join-Path $old 'Iniciar.bat') -Value $txt -Encoding ascii
           Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'antigo.cmd') -Value "@call `"$(Join-Path $old 'Iniciar.bat')`"" -Encoding ascii
-          $p = Start-Process cmd.exe -ArgumentList '/d', '/c', (Join-Path $env:RUNNER_TEMP 'antigo.cmd') -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP 'antigo.out') -RedirectStandardError (Join-Path $env:RUNNER_TEMP 'antigo.err')
+          # Como o duplo clique: cmd /c no .bat (o antigo se reabria com cmd /k e ficaria esperando).
+          $outF = Join-Path $env:RUNNER_TEMP 'antigo.out'
+          $p = Start-Process cmd.exe -ArgumentList '/d', '/c', (Join-Path $env:RUNNER_TEMP 'antigo.cmd') -PassThru -NoNewWindow -RedirectStandardOutput $outF -RedirectStandardError "$outF.err"
           $done = $p.WaitForExit(30000)
-          if (-not $done) { $p.Kill($true) }
-          $out = (Get-Content -Raw (Join-Path $env:RUNNER_TEMP 'antigo.out')) + (Get-Content -Raw (Join-Path $env:RUNNER_TEMP 'antigo.err'))
-          Write-Host $out
-          if ($done -and $out -notmatch 'Preparando') { Write-Host "::notice::Versao anterior: o cmd saiu na hora, sem mostrar nenhuma etapa (codigo $($p.ExitCode)) - era o 'abre e fecha'." }
-          else { Write-Host '::notice::Versao anterior chegou a mostrar as etapas nesta pasta.' }
+          if (-not $done) { taskkill /T /F /PID $p.Id | Out-Null }
+          $out = [string](Get-Content -Raw -ErrorAction SilentlyContinue $outF) + [string](Get-Content -Raw -ErrorAction SilentlyContinue "$outF.err")
+          Write-Host "---- saida da versao anterior:"; Write-Host $out
+          if ($done -and $out -notmatch 'Preparando') { Write-Host "::notice::EVIDENCIA: a versao anterior saiu na hora, sem mostrar nenhuma etapa (codigo $($p.ExitCode)) - era o 'abre e fecha'." }
+          else { Write-Host '::notice::A versao anterior chegou a mostrar as etapas nesta pasta (nao quebrou aqui).' }
+          exit 0
 
       - name: Iniciar.bat (conferencia) - baixa o Node.js para .runtime e grava o log
         shell: pwsh
@@ -145,6 +149,7 @@ jobs:
           PSModulePath: ''
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          $PSNativeCommandUseErrorActionPreference = $false
           & cmd.exe /d /c (Join-Path $env:RUNNER_TEMP 'iniciar.cmd')
           $code = $LASTEXITCODE
           $log = Get-Content -Raw -LiteralPath (Join-Path $env:TL_DIR 'logs\iniciar.log')
@@ -164,6 +169,7 @@ jobs:
           TUNNEL: "0"
           PSModulePath: ''
         run: |
+          $PSNativeCommandUseErrorActionPreference = $false
           $p = Start-Process cmd.exe -ArgumentList '/d', '/c', (Join-Path $env:RUNNER_TEMP 'iniciar.cmd') -PassThru -NoNewWindow
           $ok = $false
           for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
@@ -182,6 +188,7 @@ jobs:
         env:
           TL_KEEP: /c
         run: |
+          $PSNativeCommandUseErrorActionPreference = $false
           $z = Join-Path $env:RUNNER_TEMP 'zip (1) & so o bat'
           New-Item -ItemType Directory -Path $z | Out-Null
           Copy-Item -LiteralPath (Join-Path $env:TL_DIR 'Iniciar.bat') -Destination $z
@@ -197,6 +204,7 @@ jobs:
           TL_KEEP: /c
           PSModulePath: ''
         run: |
+          $PSNativeCommandUseErrorActionPreference = $false
           & cmd.exe /d /c (Join-Path $env:RUNNER_TEMP 'diagnostico.cmd')
           $f = Join-Path $env:TL_DIR 'logs\diagnostico.txt'
           if (-not (Test-Path -LiteralPath $f)) { Write-Host '::error::sem logs\diagnostico.txt'; exit 1 }
