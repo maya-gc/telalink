@@ -119,25 +119,33 @@ jobs:
           Wrapper 'iniciar.cmd' (Join-Path $dir 'Iniciar.bat')
           Wrapper 'diagnostico.cmd' (Join-Path $dir 'Diagnostico.bat')
 
-      - name: "Evidencia: o Iniciar.bat ANTERIOR quebrava nesta pasta"
+      - name: "Evidencia: o Iniciar.bat ANTERIOR em pastas com ( ) e &"
         shell: pwsh
         continue-on-error: true
         run: |
           $ErrorActionPreference = 'Continue'; $PSNativeCommandUseErrorActionPreference = $false
-          $old = Join-Path $env:RUNNER_TEMP 'antigo (1) & teste'
-          Copy-Item -Recurse -LiteralPath $env:TL_DIR -Destination $old
           $txt = (git show e794c12:Iniciar.bat) -join "`r`n"
-          Set-Content -LiteralPath (Join-Path $old 'Iniciar.bat') -Value $txt -Encoding ascii
-          Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'antigo.cmd') -Value "@call `"$(Join-Path $old 'Iniciar.bat')`"" -Encoding ascii
-          # Como o duplo clique: cmd /c no .bat (o antigo se reabria com cmd /k e ficaria esperando).
-          $outF = Join-Path $env:RUNNER_TEMP 'antigo.out'
-          $p = Start-Process cmd.exe -ArgumentList '/d', '/c', (Join-Path $env:RUNNER_TEMP 'antigo.cmd') -PassThru -NoNewWindow -RedirectStandardOutput $outF -RedirectStandardError "$outF.err"
-          $done = $p.WaitForExit(30000)
-          if (-not $done) { taskkill /T /F /PID $p.Id | Out-Null }
-          $out = [string](Get-Content -Raw -ErrorAction SilentlyContinue $outF) + [string](Get-Content -Raw -ErrorAction SilentlyContinue "$outF.err")
-          Write-Host "---- saida da versao anterior:"; Write-Host $out
-          if ($done -and $out -notmatch 'Preparando') { Write-Host "::notice::EVIDENCIA: a versao anterior saiu na hora, sem mostrar nenhuma etapa (codigo $($p.ExitCode)) - era o 'abre e fecha'." }
-          else { Write-Host '::notice::A versao anterior chegou a mostrar as etapas nesta pasta (nao quebrou aqui).' }
+          $empty = Join-Path $env:RUNNER_TEMP 'vazio.txt'; Set-Content -LiteralPath $empty -Value '' -NoNewline
+          foreach ($name in 'TelaLink-main (1)', 'antigo (1) & teste', 'TelaLink-main') {
+            $old = Join-Path $env:RUNNER_TEMP "evid\$name"
+            New-Item -ItemType Directory -Force -Path $old | Out-Null
+            Copy-Item -Recurse -Force -Path (Join-Path $env:TL_DIR '*') -Destination $old
+            Set-Content -LiteralPath (Join-Path $old 'Iniciar.bat') -Value $txt -Encoding ascii
+            $cmdf = Join-Path $env:RUNNER_TEMP 'evid.cmd'
+            Set-Content -LiteralPath $cmdf -Value "@call `"$(Join-Path $old 'Iniciar.bat')`"" -Encoding ascii
+            $outF = Join-Path $env:RUNNER_TEMP 'evid.out'
+            # Como o duplo clique (cmd /c no .bat); entrada vazia para o "cmd /k" de dentro nao ficar esperando.
+            $p = Start-Process cmd.exe -ArgumentList '/d', '/c', $cmdf -PassThru -NoNewWindow -RedirectStandardInput $empty -RedirectStandardOutput $outF -RedirectStandardError "$outF.err"
+            $done = $p.WaitForExit(25000)
+            if (-not $done) { taskkill /T /F /PID $p.Id | Out-Null }
+            $out = [string](Get-Content -Raw -ErrorAction SilentlyContinue $outF) + [string](Get-Content -Raw -ErrorAction SilentlyContinue "$outF.err")
+            $short = ($out -split "`r?`n" | Where-Object { $_ -and $_ -notmatch '^[A-Z]:\\.*>\s*$' } | Select-Object -First 12) -join ' | '
+            $res = if ($out -match 'Preparando') { 'FUNCIONOU (mostrou as etapas)' }
+                   elseif ($out -match 'unexpected|inesperado|esperado neste momento') { 'QUEBROU: erro de sintaxe do cmd - a janela FECHA NA HORA' }
+                   else { 'QUEBROU: o programa nem comecou (so um prompt vazio)' }
+            Write-Host "::notice::Versao anterior em '$name': $res. Saida: $short"
+            Get-CimInstance Win32_Process -Filter "Name='node.exe'" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          }
           exit 0
 
       - name: Iniciar.bat (conferencia) - baixa o Node.js para .runtime e grava o log
@@ -182,6 +190,7 @@ jobs:
           Write-Host "---- logs\iniciar.log"; Write-Host $log
           if (-not $ok) { Write-Host '::error::o servidor nao respondeu em http://127.0.0.1:8080/health'; exit 1 }
           if ($log -notmatch 'Painel') { Write-Host '::error::a saida do servidor nao foi para o log'; exit 1 }
+          exit 0
 
       - name: Aberto de dentro do .zip (sem os arquivos) - explica em vez de fechar
         shell: pwsh
@@ -197,6 +206,7 @@ jobs:
           $code = $LASTEXITCODE
           Write-Host $out
           if ($code -ne 1 -or $out -notmatch 'Extrair tudo') { Write-Host "::error::esperava a explicacao do .zip (codigo $code)"; exit 1 }
+          exit 0
 
       - name: Diagnostico.bat gera logs\diagnostico.txt
         shell: pwsh
