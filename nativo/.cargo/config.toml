@@ -1,0 +1,4 @@
+[env]
+# A libopus incluida no audiopus_sys ainda declara uma versao antiga do CMake;
+# o CMake 4 so aceita com esta permissao (compila igual).
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"
