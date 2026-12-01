@@ -1,34 +1,58 @@
 //! Janela nativa (egui): leve, desenhada pela placa de video, e so redesenha
 //! quando algo muda ou 1x por segundo (para os numeros). Sem navegador.
+//!
+//! As mesmas escolhas da versao web: tela ou janela, qual som (computador,
+//! uma saida, so um programa, nenhum) + microfone, volumes, qualidade,
+//! quadros/s, banda e tipo de conteudo. Tudo muda AO VIVO, sem derrubar quem
+//! assiste, e fica salvo para a proxima vez.
 
 use crate::estatisticas::Medidor;
-use crate::midia::{self, Controle, Opcoes};
+use crate::midia::{self, Controle, Fonte, ItemLista, Opcoes, Som, QUALIDADES};
 use crate::App;
 use eframe::egui;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const QUALIDADES: [(&str, u32); 4] = [("Automatica (ate 1080p)", 1080), ("Maxima (original da tela)", 0), ("1440p", 1440), ("720p (economica)", 720)];
+const BANDAS: [(u32, &str); 7] =
+    [(0, "Automatica"), (1_500, "1,5 Mbps"), (3_000, "3 Mbps"), (5_000, "5 Mbps"), (8_000, "8 Mbps"), (12_000, "12 Mbps"), (20_000, "20 Mbps")];
+const VERDE: egui::Color32 = egui::Color32::from_rgb(80, 200, 120);
+const AMARELO: egui::Color32 = egui::Color32::from_rgb(230, 180, 60);
+const VERMELHO: egui::Color32 = egui::Color32::from_rgb(230, 70, 70);
+
+#[derive(Default)]
+struct Listas {
+    telas: Vec<String>,
+    janelas: Vec<ItemLista>,
+    saidas: Vec<ItemLista>,
+    mics: Vec<ItemLista>,
+    programas: Vec<ItemLista>,
+}
+
+impl Listas {
+    fn ler() -> Self {
+        Listas { telas: midia::telas(), janelas: midia::janelas(), saidas: midia::saidas_de_som(), mics: midia::microfones(), programas: midia::programas() }
+    }
+}
 
 struct Janela {
     app: App,
     op: Opcoes,
-    telas: Vec<String>,
+    listas: Listas,
+    listas_em: Instant,
     ctrl: Option<Arc<Controle>>,
     medidor: Medidor,
     uso: (f32, f32),
     ultima_medida: Instant,
     aviso: Option<(String, Instant)>,
-    qualidade: usize,
 }
 
 pub fn rodar(app: App, op: Opcoes) {
     let opcoes = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([460.0, 640.0]).with_min_inner_size([380.0, 480.0]).with_title("TelaLink"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([500.0, 780.0]).with_min_inner_size([400.0, 520.0]).with_title("TelaLink"),
         vsync: true,
         ..Default::default()
     };
-    let telas = midia::telas();
     let r = eframe::run_native(
         "TelaLink",
         opcoes,
@@ -37,19 +61,194 @@ pub fn rodar(app: App, op: Opcoes) {
             Ok(Box::new(Janela {
                 app,
                 op,
-                telas,
+                listas: Listas::ler(),
+                listas_em: Instant::now(),
                 ctrl: None,
                 medidor: Medidor::default(),
                 uso: (0.0, 0.0),
                 ultima_medida: Instant::now(),
                 aviso: None,
-                qualidade: 0,
             }))
         }),
     );
     if let Err(e) = r {
         crate::log!("[ERRO] janela: {e}");
     }
+}
+
+fn curto(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}...", s.chars().take(n).collect::<String>())
+    }
+}
+
+fn nome_fonte(f: &Fonte, l: &Listas) -> String {
+    match f {
+        Fonte::Tela(i) => l.telas.get(*i).cloned().unwrap_or_else(|| "Tela principal".into()),
+        Fonte::Janela { titulo, .. } => format!("Janela: {}", curto(titulo, 40)),
+    }
+}
+
+fn nome_som(s: &Som) -> String {
+    match s {
+        Som::Nenhum => "Sem som".into(),
+        Som::Computador => "Todo o som do computador".into(),
+        Som::Dispositivo { nome, .. } => format!("Som de: {}", curto(nome, 36)),
+        Som::Programa { nome, .. } => format!("So o programa: {}", curto(nome, 34)),
+    }
+}
+
+fn nome_qualidade(q: u32) -> &'static str {
+    QUALIDADES.iter().find(|(_, v)| *v == q).map(|(n, _)| *n).unwrap_or("Automatica (ate 1080p)")
+}
+
+fn nome_banda(b: u32) -> String {
+    BANDAS.iter().find(|(v, _)| *v == b).map(|(_, n)| n.to_string()).unwrap_or_else(|| format!("{:.1} Mbps", b as f32 / 1000.0))
+}
+
+/// O que mudou, em palavras (para avisar quem assiste e o registro).
+fn mudancas(a: &Opcoes, b: &Opcoes, l: &Listas) -> Vec<String> {
+    let mut v = Vec::new();
+    if a.fonte != b.fonte {
+        v.push(format!("mostrando {}", nome_fonte(&b.fonte, l)));
+    }
+    if a.som != b.som {
+        v.push(nome_som(&b.som).to_lowercase());
+    }
+    if a.microfone != b.microfone {
+        v.push(if b.microfone.is_some() { "microfone ligado".into() } else { "microfone desligado".into() });
+    }
+    if a.altura_max != b.altura_max {
+        v.push(format!("qualidade {}", nome_qualidade(b.altura_max)));
+    }
+    if a.fps != b.fps {
+        v.push(format!("{} quadros/s", b.fps));
+    }
+    if a.banda_max != b.banda_max {
+        v.push(format!("banda {}", nome_banda(b.banda_max)));
+    }
+    if a.detalhe != b.detalhe {
+        v.push(if b.detalhe { "priorizando nitidez (texto)".into() } else { "priorizando movimento".into() });
+    }
+    if a.pausado != b.pausado {
+        v.push(if b.pausado { "transmissao pausada".into() } else { "transmissao retomada".into() });
+    }
+    v
+}
+
+/// Todos os ajustes da transmissao (os mesmos antes e durante).
+fn controles(ui: &mut egui::Ui, op: &mut Opcoes, l: &Listas) {
+    egui::Grid::new("ajustes").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+        ui.label("Mostrar");
+        egui::ComboBox::from_id_source("fonte").width(300.0).selected_text(nome_fonte(&op.fonte, l)).show_ui(ui, |ui| {
+            for (i, t) in l.telas.iter().enumerate() {
+                ui.selectable_value(&mut op.fonte, Fonte::Tela(i), t);
+            }
+            if !l.janelas.is_empty() {
+                ui.separator();
+                ui.label(egui::RichText::new("Uma janela so").weak());
+            }
+            for j in &l.janelas {
+                let f = Fonte::Janela { id: j.id.parse().unwrap_or(0), titulo: j.nome.clone() };
+                ui.selectable_value(&mut op.fonte, f, curto(&j.nome, 50));
+            }
+        });
+        ui.end_row();
+
+        ui.label("Som");
+        egui::ComboBox::from_id_source("som").width(300.0).selected_text(nome_som(&op.som)).show_ui(ui, |ui| {
+            ui.selectable_value(&mut op.som, Som::Computador, "Todo o som do computador");
+            ui.selectable_value(&mut op.som, Som::Nenhum, "Sem som");
+            if !l.programas.is_empty() {
+                ui.separator();
+                ui.label(egui::RichText::new("So o som de um programa").weak());
+            }
+            for p in &l.programas {
+                let s = Som::Programa { pid: p.pid, nome: p.nome.split(" - ").next().unwrap_or(&p.nome).to_string() };
+                ui.selectable_value(&mut op.som, s, curto(&p.nome, 50));
+            }
+            if !l.saidas.is_empty() {
+                ui.separator();
+                ui.label(egui::RichText::new("Tudo o que toca em").weak());
+            }
+            for d in &l.saidas {
+                ui.selectable_value(&mut op.som, Som::Dispositivo { id: d.id.clone(), nome: d.nome.clone() }, curto(&d.nome, 50));
+            }
+        });
+        ui.end_row();
+
+        if op.som != Som::Nenhum {
+            ui.label("Volume");
+            ui.horizontal(|ui| {
+                ui.add(egui::Slider::new(&mut op.volume, 0..=200).suffix("%"));
+                let rotulo = if op.mudo { "🔇 mudo" } else { "🔊" };
+                ui.toggle_value(&mut op.mudo, rotulo).on_hover_text("Silencia o som enviado");
+            });
+            ui.end_row();
+        }
+
+        ui.label("Microfone");
+        ui.horizontal(|ui| {
+            let mut ligado = op.microfone.is_some();
+            if ui.checkbox(&mut ligado, "Somar").changed() {
+                op.microfone = ligado.then(String::new);
+            }
+            if let Some(id) = op.microfone.as_mut() {
+                let atual = l.mics.iter().find(|m| &m.id == id).map(|m| curto(&m.nome, 28)).unwrap_or_else(|| "Microfone padrao".into());
+                egui::ComboBox::from_id_source("mic").width(200.0).selected_text(atual).show_ui(ui, |ui| {
+                    ui.selectable_value(id, String::new(), "Microfone padrao");
+                    for m in &l.mics {
+                        ui.selectable_value(id, m.id.clone(), curto(&m.nome, 50));
+                    }
+                });
+            }
+        });
+        ui.end_row();
+        if op.microfone.is_some() {
+            ui.label("Volume do mic");
+            ui.horizontal(|ui| {
+                ui.add(egui::Slider::new(&mut op.volume_mic, 0..=200).suffix("%"));
+                let rotulo = if op.mic_mudo { "🔇 mudo" } else { "🎤" };
+                ui.toggle_value(&mut op.mic_mudo, rotulo).on_hover_text("Silencia o microfone");
+            });
+            ui.end_row();
+        }
+
+        ui.label("Qualidade");
+        egui::ComboBox::from_id_source("qualidade").width(300.0).selected_text(nome_qualidade(op.altura_max)).show_ui(ui, |ui| {
+            for (n, v) in QUALIDADES {
+                ui.selectable_value(&mut op.altura_max, v, n);
+            }
+        });
+        ui.end_row();
+
+        ui.label("Quadros/s");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut op.fps, 30, "30");
+            ui.selectable_value(&mut op.fps, 60, "60 (jogos)");
+        });
+        ui.end_row();
+
+        ui.label("Banda maxima");
+        egui::ComboBox::from_id_source("banda").width(300.0).selected_text(nome_banda(op.banda_max)).show_ui(ui, |ui| {
+            for (v, n) in BANDAS {
+                ui.selectable_value(&mut op.banda_max, v, n);
+            }
+        });
+        ui.end_row();
+
+        ui.label("Conteudo");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut op.detalhe, false, "Movimento").on_hover_text("Jogos, filmes, videos: prioriza fluidez");
+            ui.selectable_value(&mut op.detalhe, true, "Detalhes").on_hover_text("Texto, codigo, planilhas: prioriza nitidez");
+        });
+        ui.end_row();
+    });
+    ui.collapsing("Avancado", |ui| {
+        ui.checkbox(&mut op.so_software, "Codificar pelo processador (diagnostico; mais pesado)");
+    });
 }
 
 impl Janela {
@@ -61,6 +260,31 @@ impl Janela {
         ctx.output_mut(|o| o.copied_text = texto);
         self.avisar(aviso);
     }
+
+    /// Aplica opcoes novas: salva e, ao vivo, ajusta sem parar e avisa quem assiste.
+    fn aplicar(&mut self, novo: Opcoes) {
+        let antes = std::mem::replace(&mut self.op, novo);
+        if antes == self.op {
+            return;
+        }
+        midia::salvar_opcoes(&self.app.hub.pasta, &self.op);
+        if let Some(c) = &self.ctrl {
+            let o = self.op.clone();
+            midia::ajustar(c, move |x| *x = o);
+            let m = mudancas(&antes, &self.op, &self.listas);
+            if !m.is_empty() {
+                let txt = m.join(", ");
+                crate::log!("ajuste ao vivo: {txt}");
+                self.app.hub.avisar_todos(&txt);
+                self.avisar(format!("Ajustado ao vivo: {txt}"));
+            }
+        }
+    }
+
+    fn atualizar_listas(&mut self) {
+        self.listas = Listas::ler();
+        self.listas_em = Instant::now();
+    }
 }
 
 impl eframe::App for Janela {
@@ -70,142 +294,36 @@ impl eframe::App for Janela {
             self.uso = self.medidor.medir();
             self.ultima_medida = Instant::now();
         }
+        if self.listas_em.elapsed() >= Duration::from_secs(10) {
+            self.atualizar_listas();
+        }
         let hub = self.app.hub.clone();
         let link = hub.link.lock().unwrap().clone();
         let m = hub.midia.lock().unwrap().clone();
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::TopBottomPanel::top("topo").show(ctx, |ui| {
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.heading("TelaLink");
+                if self.ctrl.is_some() {
+                    let (t, c) = if self.op.pausado { ("❚❚ PAUSADO", AMARELO) } else { ("● AO VIVO", VERMELHO) };
+                    ui.label(egui::RichText::new(t).color(c).strong());
+                    ui.label(format!("{} assistindo", hub.quantas_pessoas()));
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (txt, cor) = match link.estado.as_str() {
-                        "pronto" => (format!("● Link pronto ({})", link.provedor), egui::Color32::from_rgb(80, 200, 120)),
-                        "preparando" => ("◌ Preparando link...".to_string(), egui::Color32::from_rgb(230, 180, 60)),
+                        "pronto" => (format!("● Link pronto ({})", link.provedor), VERDE),
+                        "preparando" => ("◌ Preparando link...".to_string(), AMARELO),
                         _ => ("○ So neste computador".to_string(), egui::Color32::GRAY),
                     };
                     ui.colored_label(cor, txt).on_hover_text(&link.erro);
                 });
             });
-            ui.separator();
+            ui.add_space(4.0);
+        });
 
-            if self.ctrl.is_none() {
-                ui.label("O que voce quer mostrar?");
-                if !midia::suportado() {
-                    ui.colored_label(egui::Color32::YELLOW, "Transmitir por este sistema chega numa proxima fase (por enquanto: Windows).");
-                }
-                egui::ComboBox::from_label("Tela").selected_text(self.telas.get(self.op.tela).cloned().unwrap_or_else(|| "Tela principal".into())).show_ui(
-                    ui,
-                    |ui| {
-                        for (i, t) in self.telas.iter().enumerate() {
-                            ui.selectable_value(&mut self.op.tela, i, t);
-                        }
-                    },
-                );
-                egui::ComboBox::from_label("Qualidade").selected_text(QUALIDADES[self.qualidade].0).show_ui(ui, |ui| {
-                    for (i, (n, _)) in QUALIDADES.iter().enumerate() {
-                        ui.selectable_value(&mut self.qualidade, i, *n);
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Quadros por segundo:");
-                    ui.selectable_value(&mut self.op.fps, 30, "30");
-                    ui.selectable_value(&mut self.op.fps, 60, "60");
-                });
-                ui.checkbox(&mut self.op.som, "Enviar o som do computador");
-                ui.add_space(8.0);
-                let botao = egui::Button::new(egui::RichText::new("▶  Transmitir minha tela").size(18.0)).min_size(egui::vec2(ui.available_width(), 44.0));
-                if ui.add_enabled(midia::suportado(), botao).clicked() {
-                    self.op.altura_max = QUALIDADES[self.qualidade].1;
-                    self.ctrl = Some(midia::iniciar(hub.clone(), self.op.clone()));
-                    if let Some(c) = hub.convite() {
-                        self.copiar(ctx, c, "Convite (link + PIN) copiado: cole no WhatsApp ou e-mail.");
-                    }
-                }
-                ui.add_space(6.0);
-                if ui.small_button("Gerar link novo").on_hover_text("Quem tem o link antigo nao entra mais").clicked() {
-                    hub.link_novo();
-                    self.avisar("Link novo gerado.");
-                }
-            } else {
-                // ------------------------------------------------ ao vivo
-                let sala = hub.sala();
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("● AO VIVO").color(egui::Color32::from_rgb(230, 70, 70)).strong());
-                    ui.label(format!("{} assistindo", hub.quantas_pessoas()));
-                });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label("PIN:");
-                    ui.label(egui::RichText::new(&sala.pin).size(26.0).monospace().strong());
-                    if ui.button("↻ Novo PIN").on_hover_text("Quem ja assiste continua").clicked() {
-                        let p = hub.novo_pin();
-                        self.avisar(format!("Novo PIN: {p}"));
-                    }
-                });
-                match hub.link_completo() {
-                    Some(l) => {
-                        let mut l2 = l.clone();
-                        ui.add(egui::TextEdit::singleline(&mut l2).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
-                        ui.horizontal(|ui| {
-                            if ui.button("Copiar convite").clicked() {
-                                if let Some(c) = hub.convite() {
-                                    self.copiar(ctx, c, "Convite copiado.");
-                                }
-                            }
-                            if ui.button("So o link").clicked() {
-                                self.copiar(ctx, l, "Link copiado.");
-                            }
-                        });
-                    }
-                    None => {
-                        ui.label("Preparando o link externo...");
-                    }
-                }
-                ui.add_space(6.0);
-                let mut trancada = hub.trancada.load(std::sync::atomic::Ordering::Relaxed);
-                if ui.checkbox(&mut trancada, "Trancar sala (ninguem novo entra)").changed() {
-                    hub.trancada.store(trancada, std::sync::atomic::Ordering::Relaxed);
-                }
-                ui.separator();
-                ui.label(egui::RichText::new("Quem esta assistindo").strong());
-                let pessoas: Vec<(String, String, u64)> =
-                    hub.pessoas.lock().unwrap().iter().map(|(id, p)| (id.clone(), p.ip.clone(), p.desde.elapsed().as_secs())).collect();
-                if pessoas.is_empty() {
-                    ui.label("Ninguem ainda. Envie o convite.");
-                }
-                for (i, (id, _ip, s)) in pessoas.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("Pessoa {} - ha {} min", i + 1, s / 60));
-                        if ui.small_button("Remover").clicked() {
-                            hub.remover(id);
-                        }
-                    });
-                }
-                ui.separator();
-                ui.label(egui::RichText::new("Desempenho").strong());
-                let onde = if m.na_placa { "placa de video" } else { "processador" };
-                ui.label(format!("Codificacao: {} ({onde})", if m.codificador.is_empty() { "-" } else { &m.codificador }));
-                if m.largura > 0 {
-                    ui.label(format!("Enviando: {}x{} · {:.0} quadros/s · {:.1} Mbps", m.largura, m.altura, m.fps, m.kbps as f32 / 1000.0));
-                }
-                ui.label(format!("TelaLink usando: {:.1}% do processador · {:.0} MB de memoria", self.uso.0, self.uso.1));
-                if !m.som.is_empty() {
-                    ui.label(format!("Som: {}", m.som));
-                }
-                if !m.erro.is_empty() {
-                    ui.colored_label(egui::Color32::from_rgb(240, 110, 90), format!("Problema: {}", m.erro));
-                }
-                ui.add_space(8.0);
-                if ui.add(egui::Button::new("■  Encerrar transmissao").min_size(egui::vec2(ui.available_width(), 36.0))).clicked() {
-                    if let Some(c) = self.ctrl.take() {
-                        midia::parar(&hub, &c);
-                    }
-                    self.avisar("Transmissao encerrada. O link continua o mesmo para a proxima.");
-                }
-            }
-
-            ui.separator();
-            let eventos: Vec<String> = hub.eventos.lock().unwrap().iter().rev().take(4).cloned().collect();
+        egui::TopBottomPanel::bottom("rodape").show(ctx, |ui| {
+            let eventos: Vec<String> = hub.eventos.lock().unwrap().iter().rev().take(3).cloned().collect();
             for e in eventos {
                 ui.small(e);
             }
@@ -215,11 +333,169 @@ impl eframe::App for Janela {
                 }
             }
         });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                if self.ctrl.is_none() {
+                    self.tela_inicial(ui, ctx);
+                } else {
+                    self.tela_ao_vivo(ui, ctx, &m);
+                }
+            });
+        });
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        midia::salvar_opcoes(&self.app.hub.pasta, &self.op);
         if let Some(c) = self.ctrl.take() {
             midia::parar(&self.app.hub, &c);
+        }
+    }
+}
+
+impl Janela {
+    fn tela_inicial(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let hub = self.app.hub.clone();
+        if !midia::suportado() {
+            ui.colored_label(egui::Color32::YELLOW, "Transmitir por este sistema chega numa proxima fase (por enquanto: Windows).");
+        }
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("O que transmitir").strong());
+            if ui.small_button("↻ atualizar listas").on_hover_text("Janelas, programas e dispositivos de som abertos agora").clicked() {
+                self.atualizar_listas();
+            }
+        });
+        ui.add_space(4.0);
+        let mut novo = self.op.clone();
+        controles(ui, &mut novo, &self.listas);
+        self.aplicar(novo);
+        ui.add_space(10.0);
+        let botao = egui::Button::new(egui::RichText::new("▶  Transmitir").size(18.0)).min_size(egui::vec2(ui.available_width(), 44.0));
+        if ui.add_enabled(midia::suportado(), botao).clicked() {
+            self.op.pausado = false;
+            self.ctrl = Some(midia::iniciar(hub.clone(), self.op.clone()));
+            crate::log!("transmissao iniciada: {:?}", self.op);
+            if let Some(c) = hub.convite() {
+                self.copiar(ctx, c, "Convite (link + PIN) copiado: cole no WhatsApp ou e-mail.");
+            }
+        }
+        ui.add_space(8.0);
+        self.sala(ui, ctx);
+    }
+
+    fn sala(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let hub = self.app.hub.clone();
+        let sala = hub.sala();
+        ui.separator();
+        ui.label(egui::RichText::new("Sala").strong());
+        ui.horizontal(|ui| {
+            ui.label("PIN:");
+            ui.label(egui::RichText::new(&sala.pin).size(24.0).monospace().strong());
+            if ui.button("↻ Novo PIN").on_hover_text("Quem ja assiste continua").clicked() {
+                let p = hub.novo_pin();
+                self.avisar(format!("Novo PIN: {p}"));
+            }
+        });
+        match hub.link_completo() {
+            Some(l) => {
+                let mut l2 = l.clone();
+                ui.add(egui::TextEdit::singleline(&mut l2).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
+                ui.horizontal(|ui| {
+                    if ui.button("Copiar convite (link + PIN)").clicked() {
+                        if let Some(c) = hub.convite() {
+                            self.copiar(ctx, c, "Convite copiado.");
+                        }
+                    }
+                    if ui.button("So o link").clicked() {
+                        self.copiar(ctx, l, "Link copiado.");
+                    }
+                });
+            }
+            None => {
+                ui.label("Preparando o link externo...");
+            }
+        }
+        ui.horizontal(|ui| {
+            let mut trancada = hub.trancada.load(Ordering::Relaxed);
+            if ui.checkbox(&mut trancada, "Trancar sala (ninguem novo entra)").changed() {
+                hub.trancada.store(trancada, Ordering::Relaxed);
+            }
+            if self.ctrl.is_none() && ui.small_button("Gerar link novo").on_hover_text("Quem tem o link antigo nao entra mais").clicked() {
+                hub.link_novo();
+                self.avisar("Link novo gerado.");
+            }
+        });
+    }
+
+    fn tela_ao_vivo(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, m: &crate::hub::InfoMidia) {
+        let hub = self.app.hub.clone();
+        ui.horizontal(|ui| {
+            let largura = (ui.available_width() - 8.0) / 2.0;
+            let (txt, dica) =
+                if self.op.pausado { ("▶  Continuar", "Volta a mostrar a tela") } else { ("❚❚  Pausar", "Quem assiste ve \"Transmissao pausada\"") };
+            if ui.add(egui::Button::new(egui::RichText::new(txt).size(16.0)).min_size(egui::vec2(largura, 36.0))).on_hover_text(dica).clicked() {
+                let mut novo = self.op.clone();
+                novo.pausado = !novo.pausado;
+                self.aplicar(novo);
+            }
+            if ui.add(egui::Button::new(egui::RichText::new("■  Encerrar").size(16.0)).min_size(egui::vec2(largura, 36.0))).clicked() {
+                if let Some(c) = self.ctrl.take() {
+                    midia::parar(&hub, &c);
+                }
+                self.op.pausado = false;
+                self.avisar("Transmissao encerrada. O link continua o mesmo para a proxima.");
+            }
+        });
+        if self.ctrl.is_none() {
+            return;
+        }
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(egui::RichText::new("Transmissao (muda ao vivo)").strong()).default_open(true).show(ui, |ui| {
+            if ui.small_button("↻ atualizar listas").clicked() {
+                self.atualizar_listas();
+            }
+            let mut novo = self.op.clone();
+            controles(ui, &mut novo, &self.listas);
+            self.aplicar(novo);
+        });
+
+        self.sala(ui, ctx);
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new("Quem esta assistindo").strong());
+        let pessoas: Vec<(String, u64)> = hub.pessoas.lock().unwrap().iter().map(|(id, p)| (id.clone(), p.desde.elapsed().as_secs())).collect();
+        if pessoas.is_empty() {
+            ui.label("Ninguem ainda. Envie o convite.");
+        }
+        for (i, (id, s)) in pessoas.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(format!("Pessoa {} - ha {} min", i + 1, s / 60));
+                if ui.small_button("Remover").clicked() {
+                    hub.remover(id);
+                }
+            });
+        }
+
+        ui.separator();
+        ui.label(egui::RichText::new("Desempenho").strong());
+        let onde = if m.na_placa { "placa de video" } else { "processador" };
+        ui.label(format!("Codificacao: {} ({onde})", if m.codificador.is_empty() { "-" } else { &m.codificador }));
+        if !m.gpu.is_empty() {
+            ui.small(format!("Placa: {}", m.gpu));
+        }
+        if m.largura > 0 {
+            ui.label(format!("Enviando: {}x{} · {:.0} quadros/s · {:.1} Mbps", m.largura, m.altura, m.fps, m.kbps as f32 / 1000.0));
+        }
+        if hub.quantas_pessoas() > 0 && !self.op.pausado {
+            let (t, c) =
+                if m.engasgos == 0 { ("Ritmo: liso".to_string(), VERDE) } else { (format!("Ritmo: {} engasgo(s) no ultimo minuto", m.engasgos), AMARELO) };
+            ui.colored_label(c, t).on_hover_text("Quadros que sairam com mais que o dobro do intervalo normal");
+        }
+        ui.label(format!("TelaLink usando: {:.1}% do processador · {:.0} MB de memoria", self.uso.0, self.uso.1));
+        if !m.som.is_empty() {
+            ui.label(format!("Som: {}", m.som));
+        }
+        if !m.erro.is_empty() {
+            ui.colored_label(egui::Color32::from_rgb(240, 110, 90), format!("Problema: {}", m.erro));
         }
     }
 }

@@ -4,8 +4,10 @@
 //!
 //! Uso: `telalink`                     abre a janela
 //!      `telalink --sem-janela [...]`  so terminal (testes / servidor)
+//!      `telalink --teste-local [N]`   mede a transmissao neste PC (N s por cenario)
 //! Opcoes: --porta N  --sem-link-externo  --tela N  --altura N (0 = original)
 //!         --fps N  --sem-som  --so-software  --segundos N  --pasta-dados DIR
+//!         --relatorio ARQUIVO (do --teste-local)
 
 #![cfg_attr(all(windows, feature = "janela", not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -19,6 +21,8 @@ mod pacote;
 mod registro;
 mod sala;
 mod servidor;
+#[cfg(feature = "janela")]
+mod teste;
 mod tunel;
 
 use std::sync::Arc;
@@ -30,24 +34,49 @@ pub struct Args {
     pub porta: u16,
     pub sem_tunel: bool,
     pub op: midia::Opcoes,
+    /// Alguma opcao de midia veio pela linha de comando (senao, usa as salvas).
+    pub op_na_linha: bool,
     pub segundos: Option<u64>,
+    pub teste_local: Option<u64>,
+    pub relatorio: Option<String>,
 }
 
 fn ler_args() -> Result<Args, String> {
-    let mut a = Args { sem_janela: !cfg!(feature = "janela"), porta: 8081, sem_tunel: false, op: midia::Opcoes::default(), segundos: None };
-    let mut it = std::env::args().skip(1);
+    let mut a = Args {
+        sem_janela: !cfg!(feature = "janela"),
+        porta: 8081,
+        sem_tunel: false,
+        op: midia::Opcoes::default(),
+        op_na_linha: false,
+        segundos: None,
+        teste_local: None,
+        relatorio: None,
+    };
+    let mut it = std::env::args().skip(1).peekable();
     while let Some(x) = it.next() {
         let mut num = |nome: &str| -> Result<u64, String> { it.next().and_then(|v| v.parse().ok()).ok_or(format!("{nome} precisa de um numero")) };
+        if matches!(x.as_str(), "--sem-som" | "--so-software" | "--tela" | "--altura" | "--fps") {
+            a.op_na_linha = true;
+        }
         match x.as_str() {
             "--sem-janela" => a.sem_janela = true,
             "--sem-link-externo" => a.sem_tunel = true,
-            "--sem-som" => a.op.som = false,
+            "--sem-som" => a.op.som = midia::Som::Nenhum,
             "--so-software" => a.op.so_software = true,
             "--porta" => a.porta = num("--porta")? as u16,
-            "--tela" => a.op.tela = num("--tela")?.saturating_sub(1) as usize,
+            "--tela" => a.op.fonte = midia::Fonte::Tela(num("--tela")?.saturating_sub(1) as usize),
             "--altura" => a.op.altura_max = num("--altura")? as u32,
             "--fps" => a.op.fps = (num("--fps")? as u32).clamp(5, 60),
             "--segundos" => a.segundos = Some(num("--segundos")?),
+            "--teste-local" => {
+                let n = it.peek().and_then(|v| v.parse::<u64>().ok());
+                if n.is_some() {
+                    it.next();
+                }
+                a.teste_local = Some(n.unwrap_or(15).clamp(5, 120));
+                a.sem_tunel = true;
+            }
+            "--relatorio" => a.relatorio = Some(it.next().ok_or("--relatorio precisa de um arquivo")?),
             "--pasta-dados" => std::env::set_var("TELALINK_DATA_DIR", it.next().ok_or("--pasta-dados precisa de uma pasta")?),
             "--gerar-vetores" => {
                 // Para o teste de compatibilidade no CI: o navegador (crypto.js)
@@ -66,12 +95,16 @@ fn ler_args() -> Result<Args, String> {
     Ok(a)
 }
 
+/// O servidor entrega os pacotes a quem assiste: se ele atrasa (PC cheio com
+/// um jogo), chegam em rajadas e a imagem engasga. Sobe um pouco a vez dele.
+/// (Antes o programa inteiro rodava abaixo do normal - era uma das causas das
+/// travadinhas com o PC ocupado; captura e som usam a prioridade de
+/// multimidia do Windows.)
 #[cfg(windows)]
-fn prioridade_baixa() {
-    use windows::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS};
-    // Nunca disputa processador com o jogo/aplicativo que esta sendo transmitido.
+fn prioridade_do_servidor() {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
     unsafe {
-        let _ = SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     }
 }
 
@@ -91,8 +124,6 @@ fn main() {
     let pasta = sala::pasta_dados();
     registro::iniciar(&pasta);
     log!("TelaLink nativo {} ({}/{}) iniciando", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
-    #[cfg(windows)]
-    prioridade_baixa();
 
     let hub = hub::Hub::novo(pasta);
 
@@ -103,6 +134,8 @@ fn main() {
     std::thread::Builder::new()
         .name("servidor".into())
         .spawn(move || {
+            #[cfg(windows)]
+            prioridade_do_servidor();
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio");
             rt.block_on(servidor::rodar(h2, porta_pedida, tx));
         })
@@ -123,11 +156,20 @@ fn main() {
     };
 
     let app = App { hub: hub.clone(), porta };
-    if args.sem_janela {
-        terminal(&app, &args);
+    let op = if args.op_na_linha { args.op.clone() } else { midia::carregar_opcoes(&hub.pasta) };
+    if let Some(seg) = args.teste_local {
+        #[cfg(feature = "janela")]
+        {
+            let arq = args.relatorio.clone().map(std::path::PathBuf::from).unwrap_or_else(|| hub.pasta.join("teste-local.json"));
+            teste::rodar(hub.clone(), seg, arq);
+        }
+        #[cfg(not(feature = "janela"))]
+        let _ = seg;
+    } else if args.sem_janela {
+        terminal(&app, &args, op);
     } else {
         #[cfg(feature = "janela")]
-        janela::rodar(app, args.op.clone());
+        janela::rodar(app, op);
     }
     if let Some(t) = tunel {
         t.parar();
@@ -165,14 +207,14 @@ fn falhar(msg: &str) -> ! {
 
 /// Modo terminal (testes do CI): mostra link e PIN em JSON, transmite e
 /// imprime numeros a cada 2 s.
-fn terminal(app: &App, args: &Args) {
+fn terminal(app: &App, args: &Args, op: midia::Opcoes) {
     let inicio = Instant::now();
     while app.hub.link_completo().is_none() && inicio.elapsed() < Duration::from_secs(40) {
         std::thread::sleep(Duration::from_millis(200));
     }
     let sala = app.hub.sala();
     println!("{}", serde_json::json!({"link": app.hub.link_completo(), "pin": sala.pin, "porta": app.porta}));
-    let ctrl = midia::iniciar(app.hub.clone(), args.op.clone());
+    let ctrl = midia::iniciar(app.hub.clone(), op);
     let mut medidor = estatisticas::Medidor::default();
     loop {
         std::thread::sleep(Duration::from_secs(2));
@@ -182,7 +224,7 @@ fn terminal(app: &App, args: &Args) {
             "{}",
             serde_json::json!({"pessoas": app.hub.quantas_pessoas(), "codificador": m.codificador, "na_placa": m.na_placa,
                 "largura": m.largura, "altura": m.altura, "fps": m.fps, "kbps": m.kbps, "som": m.som, "erro": m.erro,
-                "cpu": cpu, "ram_mb": ram})
+                "engasgos": m.engasgos, "cpu": cpu, "ram_mb": ram})
         );
         if args.segundos.is_some_and(|s| inicio.elapsed() >= Duration::from_secs(s)) {
             break;

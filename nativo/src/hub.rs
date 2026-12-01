@@ -58,6 +58,9 @@ pub struct InfoMidia {
     pub kbps: u32,
     pub erro: String,
     pub som: String,
+    pub gpu: String,
+    /// Quadros que sairam com atraso (> 2x o intervalo) nos ultimos instantes.
+    pub engasgos: u32,
 }
 
 pub struct Hub {
@@ -306,6 +309,12 @@ impl Hub {
         self.pedir_chave.swap(false, Ordering::Relaxed)
     }
 
+    /// Chave da midia (so para o espectador de teste do `--teste-local` conferir os pacotes).
+    #[allow(dead_code)]
+    pub fn chave_midia(&self) -> [u8; 32] {
+        self.chaves.lock().unwrap().midia
+    }
+
     pub fn quantas_pessoas(&self) -> usize {
         self.pessoas.lock().unwrap().len()
     }
@@ -334,19 +343,23 @@ impl Hub {
             let fila = pessoa.na_fila.load(Ordering::Relaxed);
             if fila > FILA_DURA {
                 pessoa.precisa_chave = true;
-                quer_chave = true;
                 continue;
             }
             if video {
                 if chave_quadro {
                     if fila > FILA_SUAVE * 2 {
-                        quer_chave = true;
+                        pessoa.precisa_chave = true;
                         continue;
                     }
                     pessoa.precisa_chave = false;
                 } else if pessoa.precisa_chave || fila > FILA_SUAVE {
+                    // So pede quadro-chave quando a fila desta pessoa ja esvaziou:
+                    // pedir com a fila cheia so manda mais um quadro grande para
+                    // todos e piora (era um ciclo de travadinhas).
                     pessoa.precisa_chave = true;
-                    quer_chave = true;
+                    if fila < FILA_SUAVE / 2 {
+                        quer_chave = true;
+                    }
                     continue;
                 }
             } else if fila > FILA_SUAVE {
@@ -358,6 +371,15 @@ impl Hub {
         drop(p);
         if quer_chave {
             self.solicitar_chave(false);
+        }
+    }
+
+    /// Aviso para todos que assistem ("Quem transmite ajustou: ..."), cifrado.
+    pub fn avisar_todos(&self, texto: &str) {
+        let mut p = self.pessoas.lock().unwrap();
+        for pessoa in p.values_mut() {
+            let s = pessoa.canal.selar("h2v", &json!({"kind": "settings", "text": texto}));
+            let _ = pessoa.tx.send(Saida::Texto(json!({"type": "signal", "from": "host", "data": s}).to_string()));
         }
     }
 

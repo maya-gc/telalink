@@ -2,8 +2,10 @@
 REM ==================================================================
 REM  Atualizar-TelaLink-Nativo.bat
 REM  Mantem a pasta telalink-nativo sempre na versao mais nova da branch
-REM  rust-nativo (TelaLink em Rust) e baixa o telalink.exe aprovado no CI,
-REM  conferindo o SHA-256. Pode rodar quantas vezes quiser.
+REM  rust-nativo (TelaLink em Rust) e gera o telalink.exe:
+REM  - com Rust instalado (cargo): COMPILA aqui mesmo, sempre igual ao codigo;
+REM  - sem Rust: baixa o telalink.exe aprovado no CI, conferindo o SHA-256.
+REM  Pode rodar quantas vezes quiser.
 REM  - 1a vez: clona so a branch rust-nativo em telalink-nativo
 REM  - depois: busca e aplica as novidades - nunca apaga mudancas suas
 REM  Usa o Git do sistema ou o que vem no GitHub Desktop.
@@ -61,10 +63,30 @@ echo   Continuando com o telalink.exe...
 
 :exe
 echo.
+set "CARGO=%USERPROFILE%\.cargo\bin\cargo.exe"
+if exist "%CARGO%" goto :compilar
 echo   [2/2] Conferindo o telalink.exe...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%DESTINO%\nativo\baixar-exe.ps1" -Destino "%DESTINO%\bin"
 if errorlevel 2 goto :aberto
 if errorlevel 1 goto :falhou_exe
+goto :pronto
+
+:compilar
+echo   [2/2] Compilando o telalink.exe neste computador...
+echo         - a primeira vez leva alguns minutos; depois, segundos
+tasklist /fi "imagename eq telalink.exe" 2>nul | find /i "telalink.exe" >nul
+if not errorlevel 1 goto :aberto
+call :cmake_do_vs
+cd /d "%DESTINO%\nativo"
+"%CARGO%" build --release
+if errorlevel 1 goto :falhou_compilar
+cd /d "%~dp0"
+if not exist "%DESTINO%\bin" mkdir "%DESTINO%\bin"
+copy /y "%DESTINO%\nativo\target\release\telalink.exe" "%DESTINO%\bin\telalink.exe" >nul
+if errorlevel 1 goto :aberto
+echo         Compilado: telalink-nativo\bin\telalink.exe
+
+:pronto
 
 echo.
 echo   ================================================
@@ -86,6 +108,31 @@ exit /b 0
 echo.
 echo   Feche o TelaLink e rode este arquivo de novo para trocar o programa.
 exit /b 1
+
+:falhou_compilar
+cd /d "%~dp0"
+echo.
+echo   [ERRO] A compilacao falhou - veja as mensagens acima.
+echo   Precisa do Rust e das "Ferramentas de Build do Visual Studio" com C++
+echo   e CMake. Sem eles, desinstale o Rust - ou renomeie .cargo - e este
+echo   arquivo volta a baixar o telalink.exe pronto.
+exit /b 1
+
+REM O libopus (som) e compilado com CMake. Se o CMake nao esta no PATH, usa
+REM o que vem com as Ferramentas de Build do Visual Studio.
+:cmake_do_vs
+where cmake >nul 2>nul
+if not errorlevel 1 exit /b 0
+set "VSW=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+if not exist "%VSW%" exit /b 0
+"%VSW%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.CMake.Project -property installationPath > "%TEMP%\telalink-vs.txt" 2>nul
+set "VSI="
+set /p VSI=<"%TEMP%\telalink-vs.txt"
+del "%TEMP%\telalink-vs.txt" >nul 2>nul
+if not defined VSI exit /b 0
+set "VSCM=%VSI%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin"
+if exist "%VSCM%\cmake.exe" set "PATH=%VSCM%;%PATH%"
+exit /b 0
 
 :sem_git
 echo   [ERRO] Nao encontrei o Git nem o GitHub Desktop neste computador.

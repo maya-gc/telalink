@@ -30,6 +30,26 @@ fn textura(d3d: &D3d, w: u32, h: u32, formato: DXGI_FORMAT, bind: u32, uso: D3D1
     t.ok_or_else(|| "CreateTexture2D sem textura".to_string())
 }
 
+/// Textura BGRA com uma imagem pronta (o cartao "pausado"), para o caminho da GPU.
+pub fn textura_com(d3d: &D3d, w: u32, h: u32, bgra: &[u8]) -> Result<ID3D11Texture2D, String> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: w,
+        Height: h,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: 0,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let dados = D3D11_SUBRESOURCE_DATA { pSysMem: bgra.as_ptr() as *const _, SysMemPitch: w * 4, SysMemSlicePitch: 0 };
+    let mut t = None;
+    unsafe { d3d.dev.CreateTexture2D(&desc, Some(&dados), Some(&mut t)) }.ctx("CreateTexture2D (cartao)")?;
+    t.ok_or_else(|| "CreateTexture2D sem textura".to_string())
+}
+
 pub struct ConversorGpu {
     src: (u32, u32),
     vctx: ID3D11VideoContext,

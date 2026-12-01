@@ -5,10 +5,17 @@
 //!     pedem quadro (NeedInput) e avisam quando ha saida (HaveOutput).
 //!   - `software`: o codificador do proprio Windows, pelo processador (reserva).
 //! Configuracao para transmissao ao vivo: baixa latencia, banda constante,
-//! sem quadros B, quadro-chave a cada 4 s ou quando alguem entra.
+//! sem quadros B. Quadro-chave SO quando alguem entra ou pede (um quadro-chave
+//! e 10x maior que os outros: com um a cada poucos segundos, quem tem internet
+//! justa via uma travadinha a cada um deles).
+//!
+//! Nenhum quadro se perde: tudo o que sai do codificador vai para uma fila
+//! interna e so sai dela por `coletar` (antes, a saida que chegava enquanto um
+//! quadro era enviado era descartada - imagem engasgando na placa de video).
 
 use super::d3d::D3d;
 use super::Ctx;
+use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
 use windows::core::{Interface, GUID, VARIANT};
@@ -43,6 +50,7 @@ pub struct Codificador {
     fornece_amostras: bool,
     tam_saida: u32,
     cabecalho: Vec<u8>,
+    fila: VecDeque<Saida>,
 }
 
 fn tipo_video(subtipo: &GUID, w: u32, h: u32, fps: u32) -> Result<IMFMediaType, String> {
@@ -64,7 +72,7 @@ fn definir(c: &ICodecAPI, chave: &GUID, v: VARIANT) -> bool {
 
 impl Codificador {
     /// Tenta cada codificador de placa de video instalado, do melhor para o pior.
-    pub fn hardware(d3d: &D3d, w: u32, h: u32, fps: u32, kbps: u32) -> Result<Self, String> {
+    pub fn hardware(d3d: &D3d, w: u32, h: u32, fps: u32, kbps: u32, detalhe: bool) -> Result<Self, String> {
         let ativadores = enumerar(MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER)?;
         if ativadores.is_empty() {
             return Err("nenhum codificador H.264 de placa de video".into());
@@ -72,7 +80,7 @@ impl Codificador {
         let mut erros = Vec::new();
         for a in ativadores {
             let nome = nome_de(&a);
-            match Self::configurar(Some(a.clone()), nome.clone(), Some(d3d), w, h, fps, kbps) {
+            match Self::configurar(Some(a.clone()), nome.clone(), Some(d3d), w, h, fps, kbps, detalhe) {
                 Ok(c) => return Ok(c),
                 Err(e) => {
                     unsafe {
@@ -86,12 +94,12 @@ impl Codificador {
     }
 
     /// Codificador por software do Windows (Microsoft H.264 Encoder).
-    pub fn software(w: u32, h: u32, fps: u32, kbps: u32) -> Result<Self, String> {
+    pub fn software(w: u32, h: u32, fps: u32, kbps: u32, detalhe: bool) -> Result<Self, String> {
         let ativadores = enumerar(MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER)?;
         let mut erros = Vec::new();
         for a in ativadores {
             let nome = nome_de(&a);
-            match Self::configurar(Some(a.clone()), nome.clone(), None, w, h, fps, kbps) {
+            match Self::configurar(Some(a.clone()), nome.clone(), None, w, h, fps, kbps, detalhe) {
                 Ok(c) => return Ok(c),
                 Err(e) => erros.push(format!("{nome}: {e}")),
             }
@@ -99,7 +107,8 @@ impl Codificador {
         Err(format!("nenhum codificador H.264 por software funcionou ({})", erros.join("; ")))
     }
 
-    fn configurar(ativador: Option<IMFActivate>, nome: String, d3d: Option<&D3d>, w: u32, h: u32, fps: u32, kbps: u32) -> Result<Self, String> {
+    #[allow(clippy::too_many_arguments)]
+    fn configurar(ativador: Option<IMFActivate>, nome: String, d3d: Option<&D3d>, w: u32, h: u32, fps: u32, kbps: u32, detalhe: bool) -> Result<Self, String> {
         unsafe {
             let mft: IMFTransform = ativador.as_ref().ok_or("sem ativador")?.ActivateObject().ctx("ActivateObject")?;
             let attrs = mft.GetAttributes().ok();
@@ -159,10 +168,12 @@ impl Codificador {
                 definir(c, &CODECAPI_AVEncCommonRateControlMode, VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32));
                 definir(c, &CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(kbps * 1000));
                 definir(c, &CODECAPI_AVLowLatencyMode, VARIANT::from(true));
-                definir(c, &CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps * 4));
+                // Quadro-chave a cada 2 min no maximo; os outros vem quando alguem pede.
+                definir(c, &CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps * 120));
                 definir(c, &CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0u32));
-                // Prioriza velocidade (menos carga) - a qualidade vem da banda.
-                definir(c, &CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(40u32));
+                // Movimento: prioriza velocidade (menos carga). Detalhes (texto): mais
+                // capricho por quadro, a placa aguenta porque a tela muda pouco.
+                definir(c, &CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(if detalhe { 80u32 } else { 40u32 }));
             }
 
             let info = mft.GetOutputStreamInfo(0).ctx("GetOutputStreamInfo")?;
@@ -192,6 +203,7 @@ impl Codificador {
                 fornece_amostras: fornece,
                 tam_saida: info.cbSize.max(w * h * 3 / 2),
                 cabecalho: Vec::new(),
+                fila: VecDeque::new(),
             })
         }
     }
@@ -202,10 +214,19 @@ impl Codificador {
         }
     }
 
-    /// Envia um quadro. Devolve false se o codificador ainda esta ocupado.
-    pub fn enviar(&mut self, e: Entrada, ts_us: i64, chave: bool) -> Result<bool, String> {
+    /// Envia um quadro. Se o codificador da placa ainda esta ocupado, espera
+    /// ate `espera_ms` por ele (em vez de jogar o quadro fora). Devolve false
+    /// se mesmo assim nao deu.
+    pub fn enviar(&mut self, e: Entrada, ts_us: i64, chave: bool, espera_ms: u64) -> Result<bool, String> {
         if self.eventos.is_some() {
-            self.bombear_eventos(&mut |_| {})?;
+            let ate = Instant::now() + Duration::from_millis(espera_ms);
+            loop {
+                self.bombear_eventos()?;
+                if self.creditos > 0 || Instant::now() >= ate {
+                    break;
+                }
+                std::thread::sleep(Duration::from_micros(500));
+            }
             if self.creditos == 0 {
                 return Ok(false);
             }
@@ -240,7 +261,13 @@ impl Codificador {
                     definir(c, &CODECAPI_AVEncVideoForceKeyFrame, VARIANT::from(1u32));
                 }
             }
-            match self.mft.ProcessInput(0, &amostra, 0) {
+            let mut r = self.mft.ProcessInput(0, &amostra, 0);
+            if self.eventos.is_none() && matches!(&r, Err(e) if e.code() == MF_E_NOTACCEPTING) {
+                // Codificador por software com saida pendente: recolhe e tenta de novo.
+                self.drenar_sincrono()?;
+                r = self.mft.ProcessInput(0, &amostra, 0);
+            }
+            match r {
                 Ok(()) => {
                     if self.eventos.is_some() {
                         self.creditos -= 1;
@@ -257,15 +284,23 @@ impl Codificador {
     pub fn coletar(&mut self, espera_ms: u64, f: &mut dyn FnMut(Saida)) -> Result<(), String> {
         let ate = Instant::now() + Duration::from_millis(espera_ms);
         loop {
-            let n = if self.eventos.is_some() { self.bombear_eventos(f)? } else { self.drenar_sincrono(f)? };
-            if n > 0 || Instant::now() >= ate {
-                return Ok(());
+            if self.eventos.is_some() {
+                self.bombear_eventos()?;
+            } else {
+                self.drenar_sincrono()?;
             }
-            std::thread::sleep(Duration::from_millis(1));
+            if !self.fila.is_empty() || Instant::now() >= ate {
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(500));
         }
+        while let Some(s) = self.fila.pop_front() {
+            f(s);
+        }
+        Ok(())
     }
 
-    fn bombear_eventos(&mut self, f: &mut dyn FnMut(Saida)) -> Result<usize, String> {
+    fn bombear_eventos(&mut self) -> Result<usize, String> {
         let mut saidas = 0;
         let Some(ev) = self.eventos.clone() else { return Ok(0) };
         loop {
@@ -280,17 +315,17 @@ impl Codificador {
             } else if tipo == METransformHaveOutput.0 as u32 {
                 if let Some(s) = self.uma_saida()? {
                     saidas += 1;
-                    f(s);
+                    self.fila.push_back(s);
                 }
             }
         }
     }
 
-    fn drenar_sincrono(&mut self, f: &mut dyn FnMut(Saida)) -> Result<usize, String> {
+    fn drenar_sincrono(&mut self) -> Result<usize, String> {
         let mut n = 0;
         while let Some(s) = self.uma_saida()? {
             n += 1;
-            f(s);
+            self.fila.push_back(s);
         }
         Ok(n)
     }
