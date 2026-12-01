@@ -102,3 +102,16 @@ Riscos da fase 3 e mitigação: alertas de antivírus (assinar e publicar os has
 ## 8. Resumo para quem decide
 
 Um executável em Rust deixaria quem transmite um pouco mais leve. Mas ele não resolve nada do lado de quem assiste, gera alertas de antivírus sem uma assinatura paga e custa uma reescrita grande. A melhor relação custo/benefício é **continuar na web**, organizar o código em portas e adaptadores (fase 2) e deixar um auxiliar Rust **opcional** pronto para entrar só se as medições mostrarem necessidade.
+
+## 9. Decisão revista (01/12/2026)
+
+A pessoa responsável pelo produto decidiu fazer o aplicativo nativo em Rust **só para quem transmite**, começando pelo Windows. Quem assiste continua no navegador. Essa é a alternativa **B restrita ao lado de quem transmite**. Os pontos fracos apontados na seção 4 foram tratados assim:
+
+| Ponto fraco (seção 4) | Como foi tratado na fase 1 (branch `rust-nativo`, pasta `nativo/`) |
+|---|---|
+| C2 Compatibilidade | Quem assiste não muda: o executável serve a **mesma página** e fala o **mesmo protocolo cifrado**. O CI prova a compatibilidade nos dois sentidos (`crypto.js` ⇄ Rust) |
+| C4 Antivírus/anti-cheat | Captura por APIs oficiais (Windows Graphics Capture, a mesma do OBS e do Discord), sem injeção e sem administrador, com prioridade abaixo do normal. O executável sai pelo CI com SHA-256, nunca pelo repositório |
+| C5 Custo | Sem assinatura por enquanto (aceito): o Windows avisa na primeira vez |
+| C6 Esforço | Arquitetura de portas e adaptadores: só o adaptador de mídia é por sistema (`nativo/src/midia/win`). Núcleo, servidor, túnel e janela são comuns |
+
+Primeira medição no CI (Windows Server, **sem placa de vídeo**, codificador por software, 1024x768): navegador recebendo ~15 quadros/s; o `telalink.exe` com **~5% de CPU** e **72 MB de RAM**; executável de **4,8 MB**. Sem ninguém assistindo: **< 0,5% de CPU**. O caminho pela placa de vídeo (NVENC/AMF/Quick Sync + conversão na GPU) só pode ser medido num PC com GPU.

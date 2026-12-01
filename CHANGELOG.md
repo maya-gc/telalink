@@ -1,5 +1,35 @@
 # Histórico de versões
 
+## 3.0.0-alpha.1 (branch `rust-nativo`) — 2026-12-01
+
+### Novo: TelaLink nativo para Windows (`nativo/`, Rust)
+- **Um executável** (`telalink.exe`, ~5 MB) que transmite **sem navegador** do lado de quem transmite. Ele substitui o `Iniciar.bat`, o Node.js e o painel no navegador. **Quem assiste não muda**: mesmo link, mesmo PIN, mesma página, inclusive no celular.
+- **Mídia:**
+  - captura pelo **Windows Graphics Capture**;
+  - conversão de cor e tamanho **na placa de vídeo**;
+  - H.264 na placa (**NVIDIA NVENC, AMD AMF, Intel Quick Sync**, via Media Foundation), com o codificador do Windows como reserva;
+  - som do PC (**WASAPI**) em **Opus**.
+- **Leve:**
+  - não codifica nada com ninguém assistindo nem com a tela parada;
+  - prioridade abaixo do normal;
+  - um processo só, sem coletor de lixo.
+  - Medido no CI, sem GPU: ~5% de CPU e 72 MB de RAM transmitindo.
+- **Mesma segurança da versão web:**
+  - criptografia de ponta a ponta;
+  - PIN com limite e pausa;
+  - limite por IP;
+  - conferência de origem;
+  - servidor só em 127.0.0.1;
+  - túnel SSH do Windows ou cloudflared;
+  - link e PIN guardados para não mudar.
+- **Janela nativa:** link, PIN, convite, pessoas, trancar sala, codificador em uso, CPU e memória.
+- **CI (`nativo.yml`):**
+  - testes do núcleo;
+  - compatibilidade Rust ⇄ `crypto.js` nos dois sentidos;
+  - Windows real com um navegador assistindo e medição de CPU e RAM;
+  - o executável sai como artefato, com SHA-256.
+- **Próximas fases:** conexão direta (WebRTC), som de um programa só, macOS e Linux. Ver `nativo/README.md`.
+
 ## 2.8.1 — 2026-11-30
 
 ### Corrigido

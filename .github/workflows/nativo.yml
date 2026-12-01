@@ -114,4 +114,5 @@ jobs:
           path: |
             nativo/target/release/telalink.exe
             nativo/target/release/telalink.exe.sha256
+            ${{ runner.temp }}/assistindo.png
           if-no-files-found: ignore
