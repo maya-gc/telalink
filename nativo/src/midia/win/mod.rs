@@ -15,7 +15,8 @@ use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{BOOL, LPARAM, RECT, TRUE};
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOF_PRIMARY};
+use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 
 /// Erro com contexto ("o que estava fazendo: motivo").
 pub(crate) trait Ctx<T> {
@@ -192,14 +193,13 @@ fn laco_video(hub: &Hub, c: &Controle, op: &Opcoes) -> Result<(), String> {
         let mut novo = false;
         if let Some(q) = cap.proximo()? {
             if pipe.as_ref().map(|p| p.src != (q.w, q.h)).unwrap_or(true) {
-                pipe = None; // tela mudou de tamanho (ou primeira vez): monta de novo
+                drop(pipe.take()); // tela mudou de tamanho (ou primeira vez): libera e monta de novo
                 let p = montar(&d3d, (q.w, q.h), op)?;
                 let mut m = hub.midia.lock().unwrap();
                 m.codificador = p.enc.nome.clone();
                 m.na_placa = p.enc.na_placa;
                 (m.largura, m.altura) = p.dst;
                 pipe = Some(p);
-                ultimo = None;
                 hub.pedir_chave.store(true, Ordering::Relaxed);
             }
             let p = pipe.as_mut().unwrap();
