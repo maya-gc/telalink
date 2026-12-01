@@ -20,6 +20,9 @@ exit /b
 title Atualizar TelaLink nativo
 cd /d "%~dp0"
 set "DESTINO=%~dp0telalink-nativo"
+REM Rodando de DENTRO da pasta do codigo (o bat tambem vem no repositorio):
+REM usa esta pasta mesmo, em vez de criar telalink-nativo\telalink-nativo.
+if exist "%~dp0nativo\Cargo.toml" for %%I in ("%~dp0.") do set "DESTINO=%%~fI"
 set "REPO=https://github.com/maya-gc/telalink"
 set "RAMO=rust-nativo"
 set "GIT="
@@ -77,12 +80,15 @@ echo         - a primeira vez leva alguns minutos; depois, segundos
 tasklist /fi "imagename eq telalink.exe" 2>nul | find /i "telalink.exe" >nul
 if not errorlevel 1 goto :aberto
 call :cmake_do_vs
+REM Compila numa pasta de caminho curto: o compilador C do Visual Studio
+REM falha com caminhos acima de 260 letras - pasta funda na Area de Trabalho.
+set "CARGO_TARGET_DIR=%LOCALAPPDATA%\TelaLink\compilacao"
 cd /d "%DESTINO%\nativo"
 "%CARGO%" build --release
 if errorlevel 1 goto :falhou_compilar
 cd /d "%~dp0"
 if not exist "%DESTINO%\bin" mkdir "%DESTINO%\bin"
-copy /y "%DESTINO%\nativo\target\release\telalink.exe" "%DESTINO%\bin\telalink.exe" >nul
+copy /y "%CARGO_TARGET_DIR%\release\telalink.exe" "%DESTINO%\bin\telalink.exe" >nul
 if errorlevel 1 goto :aberto
 echo         Compilado: telalink-nativo\bin\telalink.exe
 
