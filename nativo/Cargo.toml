@@ -33,6 +33,8 @@ eframe = { version = "0.29", default-features = false, features = ["glow", "defa
 
 [target.'cfg(windows)'.dependencies]
 opus = "0.3"
+# O #[implement] do `windows` precisa do `windows_core` com esse nome.
+windows-core = "0.58"
 windows = { version = "0.58", features = [
   "Foundation",
   "Graphics",
@@ -48,6 +50,7 @@ windows = { version = "0.58", features = [
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
   "Win32_Media",
+  "Win32_Security",
   "Win32_Media_Audio",
   "Win32_Media_MediaFoundation",
   "Win32_System_Com",
