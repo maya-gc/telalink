@@ -1,0 +1,18 @@
+{
+  "chave": "AQgPFh0kKzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09o",
+  "sala": "3f2a6c1e-9b4d-4e7a-8c21-5d6f7a8b9c0d",
+  "contexto": "3f2a6c1e-9b4d-4e7a-8c21-5d6f7a8b9c0d|pessoa-1",
+  "sinalizacao_hex": "de1df562afb87dc7a9120757dabff3ad78be5055d2cf403e9decfbfc85e4a6be",
+  "midia_hex": "d3a7eb44c5e38ff9a2647a64f53deac961500492257e575c3dbc6992c366e5cb",
+  "envelopes": [
+    {
+      "v": 1,
+      "c": "Q3nXw9vAWGKTSthtSjryUqo4JGz3wGwzPxAbhpUTuD2OR1ktfubtQsa8JA5IGDgF3430pBpJ5WfC4gq3hp1K_FEYyY3sgnk6C3kC3TKBI6Om9IIDO6jalPZ4eI8"
+    },
+    {
+      "v": 1,
+      "c": "Bnjn96DszJqaPkEIVX02PIn8I_B1P0_a7Z64jSuWxIASwZOa6AMmXuCW6wQ6RUqqcq2WzxDxOK2ibm_uyHXJQdCfkn6KyPu8Ee4OsXlMKlx2rhs"
+    }
+  ],
+  "pacote_b64": "AQFQONMH0DhMa0X1fFzh0AZ1JfedHEeiYj3UR+Njb21pHuvHue1J3YUcM2Qyk3p7oTuniyuOlNHHnlQP0bo54QfL52ZZSJtPMbl/JI3Q8cfOVDlaIXqOE/DGpvbgzUk="
+}

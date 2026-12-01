@@ -10,3 +10,6 @@ relatorio-testes.xml
 
 # Registros do inicializador e do servidor (ficam so no PC)
 logs/
+
+# TelaLink nativo: saida da compilacao (o executavel sai pelo CI, nunca pelo repositorio)
+nativo/target/

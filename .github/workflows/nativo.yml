@@ -1,0 +1,117 @@
+# =============================================================================
+#  TelaLink nativo (Rust): compila, testa e mede no Windows de verdade.
+#  - nucleo: testes do nucleo (criptografia, pacotes, sala, fila, cores) e a
+#    compatibilidade nos DOIS sentidos com a pagina de quem assiste (crypto.js).
+#  - windows: compila o executavel unico, transmite a tela do runner e um
+#    navegador real (Chromium) assiste pelo link; mede CPU e memoria.
+#  O executavel sai como artefato (nunca entra no repositorio).
+# =============================================================================
+name: nativo
+
+on:
+  push:
+    paths: ['nativo/**', 'public/**', '.github/workflows/nativo.yml']
+  pull_request:
+    paths: ['nativo/**', 'public/**', '.github/workflows/nativo.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nativo-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  nucleo:
+    name: Nucleo + compatibilidade com o navegador (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Testes do nucleo
+        working-directory: nativo
+        run: cargo test --no-default-features
+      - name: Rust sela, navegador abre (crypto.js / media-util.js)
+        working-directory: nativo
+        run: |
+          cargo run --no-default-features --quiet -- --gerar-vetores "$RUNNER_TEMP/vetores-rust.json"
+          node tests/compat.mjs "$RUNNER_TEMP/vetores-rust.json"
+
+  windows:
+    name: Windows - executavel, transmissao real e medicao
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Testes do nucleo no Windows (compila tambem a parte de Windows)
+        working-directory: nativo
+        run: cargo test --no-default-features
+
+      - name: Compila o executavel (otimizado, com janela)
+        working-directory: nativo
+        run: cargo build --release
+
+      - name: Tamanho do executavel
+        shell: pwsh
+        run: |
+          $exe = Get-Item nativo\target\release\telalink.exe
+          $mb = [math]::Round($exe.Length / 1MB, 1)
+          Write-Host "::notice::telalink.exe: $mb MB (um arquivo so, sem instalar nada)"
+          (Get-FileHash $exe -Algorithm SHA256).Hash | Out-File nativo\target\release\telalink.exe.sha256 -Encoding ascii
+
+      - name: Codificadores disponiveis no runner
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_VideoController | ForEach-Object { Write-Host "GPU: $($_.Name)" }
+
+      - name: Transmite a tela e um navegador real assiste pelo link
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          npm install --no-save playwright | Out-Null
+          npx playwright install chromium | Out-Null
+          $dados = Join-Path $env:RUNNER_TEMP 'tl-dados'
+          $out = Join-Path $env:RUNNER_TEMP 'telalink.out'
+          $exe = Resolve-Path nativo\target\release\telalink.exe
+          $p = Start-Process $exe -ArgumentList '--sem-janela', '--sem-link-externo', '--porta', '8091', '--segundos', '75', '--pasta-dados', $dados -PassThru -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+          $linha = $null
+          for ($i = 0; $i -lt 60 -and -not $linha; $i++) { Start-Sleep 1; $linha = Get-Content $out -ErrorAction SilentlyContinue | Where-Object { $_ -match '"link"' } | Select-Object -First 1 }
+          if (-not $linha) { Get-Content "$out.err" -ErrorAction SilentlyContinue; Write-Host '::error::o telalink.exe nao mostrou o link'; exit 1 }
+          $info = $linha | ConvertFrom-Json
+          Write-Host "link (sem a chave): $($info.link -replace '#k=.*', '#k=...')"
+          $env:TL_LINK = $info.link; $env:TL_PIN = $info.pin
+          node nativo/tests/assistir.mjs
+          $rc = $LASTEXITCODE
+          $p.WaitForExit(90000) | Out-Null
+          Write-Host '---- telalink.exe (saida)'; Get-Content $out
+          Write-Host '---- telalink.exe (registro)'; Get-Content "$out.err" -Tail 40 -ErrorAction SilentlyContinue
+          $med = Get-Content $out | Where-Object { $_ -match '"cpu"' } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.pessoas -gt 0 }
+          if ($med) {
+            $cpu = ($med | Measure-Object cpu -Average).Average; $ram = ($med | Measure-Object ram_mb -Maximum).Maximum
+            $u = $med[-1]
+            Write-Host ("::notice::Medido com 1 pessoa assistindo: CPU media {0:N1}% do PC, memoria maxima {1:N0} MB, codificador '{2}' (placa de video: {3}), {4}x{5} a {6:N0} quadros/s, {7} kbps" -f $cpu, $ram, $u.codificador, $u.na_placa, $u.largura, $u.altura, $u.fps, $u.kbps)
+            if ($ram -gt 200) { Write-Host "::error::memoria acima do limite (200 MB): $ram MB"; $rc = 1 }
+          } else { Write-Host '::error::sem medicoes com alguem assistindo'; $rc = 1 }
+          exit $rc
+
+      - name: Guardar executavel
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: telalink-windows-x64
+          path: |
+            nativo/target/release/telalink.exe
+            nativo/target/release/telalink.exe.sha256
+          if-no-files-found: ignore
