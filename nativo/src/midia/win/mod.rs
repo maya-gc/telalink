@@ -434,7 +434,10 @@ fn laco_video(hub: &Hub, c: &Controle) -> Result<(), String> {
             if p.enc.enviar(entrada, ts, chave, espera)? {
                 ultimo_envio = Instant::now();
                 ultimo_ts = ts;
-                c.medidas.lock().unwrap().enviou(ts, repetido);
+                let mut md = c.medidas.lock().unwrap();
+                md.enviou(ts, repetido);
+                md.chaves_pedidas += chave as u64;
+                drop(md);
                 if novo_quadro {
                     idx = (idx + 1) % ANEL;
                 }

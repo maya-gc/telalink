@@ -70,6 +70,24 @@ fn definir(c: &ICodecAPI, chave: &GUID, v: VARIANT) -> bool {
     unsafe { c.SetValue(chave, &v).is_ok() }
 }
 
+/// Quadro-chave automatico no maximo a cada 60 s; os outros so quando alguem pede.
+const GOP_SEGUNDOS: u32 = 60;
+
+/// Ajustes para transmissao ao vivo. Devolve quais o codificador aceitou (registro).
+fn ajustes_de_codec(c: &ICodecAPI, fps: u32, kbps: u32, detalhe: bool) -> String {
+    let r = [
+        ("CBR", definir(c, &CODECAPI_AVEncCommonRateControlMode, VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32))),
+        ("banda", definir(c, &CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(kbps * 1000))),
+        ("baixa latencia", definir(c, &CODECAPI_AVLowLatencyMode, VARIANT::from(true))),
+        ("GOP", definir(c, &CODECAPI_AVEncMPVGOPSize, VARIANT::from(GOP_SEGUNDOS * fps))),
+        ("sem B", definir(c, &CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0u32))),
+        // Movimento: prioriza velocidade (menos carga). Detalhes (texto): mais
+        // capricho por quadro, a placa aguenta porque a tela muda pouco.
+        ("qualidade", definir(c, &CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(if detalhe { 80u32 } else { 40u32 }))),
+    ];
+    r.iter().map(|(n, ok)| format!("{n}={}", if *ok { "ok" } else { "recusado" })).collect::<Vec<_>>().join(" ")
+}
+
 impl Codificador {
     /// Tenta cada codificador de placa de video instalado, do melhor para o pior.
     pub fn hardware(d3d: &D3d, w: u32, h: u32, fps: u32, kbps: u32, detalhe: bool) -> Result<Self, String> {
@@ -131,9 +149,18 @@ impl Codificador {
                 mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, g.as_raw() as usize).ctx("SET_D3D_MANAGER")?;
             }
 
+            // Alguns codificadores (o do Windows, por exemplo) so aceitam o
+            // intervalo de quadros-chave ANTES dos formatos; outros, depois. Vai nos dois.
+            if let Ok(c) = mft.cast::<ICodecAPI>() {
+                let ok = ajustes_de_codec(&c, fps, kbps, detalhe);
+                crate::log!("ajustes do codificador (antes dos formatos): {ok}");
+            }
+
             // Saida primeiro (regra dos codificadores), depois a entrada NV12.
             let saida = tipo_video(&MFVideoFormat_H264, w, h, fps)?;
             saida.SetUINT32(&MF_MT_AVG_BITRATE, kbps * 1000).ctx("AVG_BITRATE")?;
+            // Intervalo maximo de quadros-chave tambem pelo formato (MF_MT_MAX_KEYFRAME_SPACING).
+            let _ = saida.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, GOP_SEGUNDOS * fps);
             let mut perfil_ok = false;
             for perfil in [eAVEncH264VProfile_High, eAVEncH264VProfile_Main, eAVEncH264VProfile_Base] {
                 let _ = saida.SetUINT32(&MF_MT_MPEG2_PROFILE, perfil.0 as u32);
@@ -165,15 +192,8 @@ impl Codificador {
 
             let codec: Option<ICodecAPI> = mft.cast().ok();
             if let Some(c) = &codec {
-                definir(c, &CODECAPI_AVEncCommonRateControlMode, VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32));
-                definir(c, &CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(kbps * 1000));
-                definir(c, &CODECAPI_AVLowLatencyMode, VARIANT::from(true));
-                // Quadro-chave a cada 2 min no maximo; os outros vem quando alguem pede.
-                definir(c, &CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps * 120));
-                definir(c, &CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0u32));
-                // Movimento: prioriza velocidade (menos carga). Detalhes (texto): mais
-                // capricho por quadro, a placa aguenta porque a tela muda pouco.
-                definir(c, &CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(if detalhe { 80u32 } else { 40u32 }));
+                let ok = ajustes_de_codec(c, fps, kbps, detalhe);
+                crate::log!("ajustes do codificador (depois dos formatos): {ok}");
             }
 
             let info = mft.GetOutputStreamInfo(0).ctx("GetOutputStreamInfo")?;

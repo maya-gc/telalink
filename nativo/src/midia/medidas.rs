@@ -21,6 +21,8 @@ pub struct Medidas {
     pub maior_chave: usize,
     /// Blocos de som (20 ms) enviados e quantos tiveram falta de amostras.
     pub blocos_som: u64,
+    /// Quadros-chave pedidos (alguem entrou, pediu, troca de opcao).
+    pub chaves_pedidas: u64,
     pub faltas_som: u64,
     /// Intervalo entre quadros que SAIRAM do codificador (ms, relogio real).
     intervalos: VecDeque<f32>,
@@ -70,6 +72,7 @@ impl Medidas {
             maior_quadro: 0,
             maior_chave: 0,
             blocos_som: 0,
+            chaves_pedidas: 0,
             faltas_som: 0,
             intervalos: VecDeque::new(),
             intervalos_ts: VecDeque::new(),
@@ -156,6 +159,7 @@ impl Medidas {
             "recusados_pelo_codificador": self.recusados,
             "repeticoes_tela_parada": self.repetidos,
             "quadros_chave": self.chaves,
+            "quadros_chave_pedidos": self.chaves_pedidas,
             "kbps": ((self.bytes as f32 * 8.0 / 1000.0 / s) as u32),
             "maior_quadro_kb": self.maior_quadro / 1024,
             "maior_quadro_chave_kb": self.maior_chave / 1024,
