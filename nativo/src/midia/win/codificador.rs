@@ -168,9 +168,12 @@ impl Codificador {
             let info = mft.GetOutputStreamInfo(0).ctx("GetOutputStreamInfo")?;
             let fornece = info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0) as u32 != 0;
 
-            mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0).ctx("FLUSH")?;
-            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).ctx("BEGIN_STREAMING")?;
-            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).ctx("START_OF_STREAM")?;
+            // Avisos de inicio: alguns codificadores nao precisam e respondem erro; nao e fatal.
+            for (msg, nome) in [(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, "BEGIN_STREAMING"), (MFT_MESSAGE_NOTIFY_START_OF_STREAM, "START_OF_STREAM")] {
+                if let Err(e) = mft.ProcessMessage(msg, 0) {
+                    crate::log!("[AVISO] {nome}: {e}");
+                }
+            }
 
             let eventos = if assincrono { Some(mft.cast::<IMFMediaEventGenerator>().ctx("IMFMediaEventGenerator")?) } else { None };
             crate::log!("codificador: {nome} (assincrono: {assincrono}, fornece amostras: {fornece})");

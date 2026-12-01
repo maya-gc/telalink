@@ -105,11 +105,22 @@ pub fn iniciar_som(hub: Arc<Hub>, c: Arc<Controle>) -> JoinHandle<()> {
         .name("som".into())
         .spawn(move || {
             prioridade_da_thread();
+            let mut falhas = 0u32;
             while c.rodando.load(Ordering::Relaxed) {
                 if let Err(e) = som::laco_som(&hub, &c) {
-                    crate::log!("[AVISO] som: {e}");
+                    falhas += 1;
+                    if falhas <= 3 || falhas % 30 == 0 {
+                        crate::log!("[AVISO] som: {e}");
+                    }
                     hub.midia.lock().unwrap().som = format!("sem som: {e}");
-                    std::thread::sleep(Duration::from_secs(2)); // ex.: fone desconectado: tenta de novo
+                    // Ex.: fone desconectado ou PC sem saida de som: tenta de novo, cada vez mais devagar.
+                    let espera = Duration::from_secs(2u64.saturating_mul(falhas.min(15) as u64));
+                    let ate = std::time::Instant::now() + espera;
+                    while c.rodando.load(Ordering::Relaxed) && std::time::Instant::now() < ate {
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                } else {
+                    falhas = 0;
                 }
             }
         })
