@@ -1,5 +1,35 @@
 # Histórico de versões
 
+## 3.0.0-alpha.2 (branch `rust-nativo`) — 2026-12-01
+
+### Janela completa, como a versão web
+- **O que mostrar:** qualquer monitor ou **uma janela só**.
+- **Som:**
+  - todo o som do computador, uma saída específica, **só o som de um programa** (e dos filhos dele) ou nenhum;
+  - **microfone** somado, com volume e mudo próprios.
+- **Imagem:** qualidade (Automática / Máxima / 1440p / 1080p / 720p / 480p), 30 ou 60 quadros/s, banda máxima e tipo de conteúdo (movimento ou detalhes).
+- **Ao vivo, sem derrubar quem assiste:** pausar (aparece "Transmissão pausada"), trocar fonte e som, mudar qualidade, volume e banda. Quem assiste recebe o aviso do ajuste.
+- **Sala:** link + PIN, copiar convite, novo PIN, trancar, remover pessoa.
+- Tudo fica **salvo** em `nativo-config.json`.
+
+### Travadinhas: causas encontradas e corrigidas (medido no PC real, RTX 5060 Ti)
+- O codificador da placa **descartava quadros já prontos** que chegavam enquanto o próximo era enviado. Agora vão para uma fila interna.
+- **Quadro-chave a cada ~1 s**, cada um ~8x maior que os outros: o ajuste de intervalo não era aplicado. Agora sai só quando alguém entra ou pede (maior quadro: 198 KB → 60 KB).
+- PCs com **adaptador de vídeo virtual** (ex.: Parsec) podiam abrir o Direct3D na placa errada e cair no processador. Agora escolhe a placa de verdade.
+- **Ritmo dos quadros:**
+  - captura avisada pelo Windows a cada quadro novo, com o horário da captura;
+  - limite de quadros/s por balde de fichas;
+  - relógio de 1 ms;
+  - prioridade de multimídia (MMCSS) para vídeo e som;
+  - servidor acima do normal (o programa não roda mais "abaixo do normal").
+- Quem tem fila cheia só **pede quadro-chave quando a fila esvazia**. Isso acabou com um ciclo de quadros grandes.
+- **Medição (`telalink --teste-local`), 1080p na placa:**
+  - 0 quadros recusados e 0 engasgos;
+  - variação de chegada ~1 ms;
+  - ~2,6 ms por quadro;
+  - ~6% de CPU e ~130 MB de RAM.
+- O `Atualizar-TelaLink-Nativo.bat` **compila no próprio PC** quando o Rust está instalado (usa o CMake do Visual Studio).
+
 ## 3.0.0-alpha.1 (branch `rust-nativo`) — 2026-12-01
 
 ### Novo: TelaLink nativo para Windows (`nativo/`, Rust)

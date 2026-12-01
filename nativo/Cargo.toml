@@ -1,6 +1,6 @@
 [package]
 name = "telalink"
-version = "3.0.0-alpha.1"
+version = "3.0.0-alpha.2"
 edition = "2021"
 description = "TelaLink nativo: transmite a tela com a placa de video, sem navegador para quem transmite"
 license = "MIT"

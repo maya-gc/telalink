@@ -33,9 +33,10 @@ As medições de processador e memória saem do CI a cada envio (workflow **nati
 
 ## Como usar
 
-1. Baixe `telalink.exe` (artefato do workflow **nativo** ou da página de Releases).
+1. Rode o `Atualizar-TelaLink-Nativo.bat`. Com o Rust instalado, ele compila o `telalink.exe` no seu PC; sem o Rust, ele baixa o executável pronto (pré-release `nativo-ultima`).
 2. Abra. Na primeira vez, o Windows pode avisar "O Windows protegeu o computador", porque o executável ainda não tem assinatura digital. Confira o SHA-256 publicado junto e clique em *Mais informações → Executar assim mesmo*.
-3. Escolha a tela e clique em **▶ Transmitir minha tela**. O convite (link + PIN) já vai copiado.
+3. Escolha o que mostrar (tela ou janela), o som (computador, uma saída, só um programa ou nenhum, mais o microfone), a qualidade, os quadros/s, a banda e o tipo de conteúdo. Clique em **▶ Transmitir**: o convite (link + PIN) já vai copiado.
+4. Ao vivo, dá para pausar e mudar qualquer opção sem derrubar quem assiste. Tudo fica salvo para a próxima vez.
 
 O **link e o PIN continuam os mesmos** entre aberturas, como na versão web 2.8. Para trocar, use **Gerar link novo**.
 
@@ -43,6 +44,7 @@ O **link e o PIN continuam os mesmos** entre aberturas, como na versão web 2.8.
 
 ```
 telalink --sem-janela [--porta 8081] [--sem-link-externo] [--tela 1] [--altura 1080|0] [--fps 30|60] [--sem-som] [--so-software] [--segundos N]
+telalink --teste-local [N] [--relatorio arquivo.json]   # mede ritmo, engasgos, CPU e RAM neste PC (N s por cenario)
 ```
 
 ## O que fica para as próximas fases
