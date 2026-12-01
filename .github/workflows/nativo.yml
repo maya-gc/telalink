@@ -142,3 +142,18 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { Write-Host '::error::nao foi possivel publicar a pre-release'; exit 1 }
           Write-Host "::notice::Publicado: https://github.com/$env:GH_REPO/releases/tag/nativo-ultima"
+
+      - name: O Atualizar baixa o exe publicado (normal e pelo plano B de DNS publico)
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/rust-nativo'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $esperado = (Get-FileHash nativo\target\release\telalink.exe -Algorithm SHA256).Hash
+          foreach ($modo in @(@(), @('-DnsPublico'))) {
+            $dest = Join-Path $env:RUNNER_TEMP ("bin" + ($modo -join ''))
+            powershell -NoProfile -ExecutionPolicy Bypass -File nativo\baixar-exe.ps1 -Destino $dest @modo
+            if ($LASTEXITCODE -ne 0) { Write-Host "::error::baixar-exe.ps1 $modo falhou"; exit 1 }
+            $h = (Get-FileHash (Join-Path $dest 'telalink.exe') -Algorithm SHA256).Hash
+            if ($h -ne $esperado) { Write-Host "::error::exe baixado ($modo) diferente do publicado"; exit 1 }
+          }
+          Write-Host '::notice::Atualizar-TelaLink-Nativo: download conferido pelo caminho normal e pelo DNS publico'
