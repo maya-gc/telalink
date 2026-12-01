@@ -49,6 +49,8 @@ jobs:
     name: Windows - executavel, transmissao real e medicao
     runs-on: windows-latest
     timeout-minutes: 45
+    permissions:
+      contents: write   # so para publicar a pre-release nativo-ultima (passo final)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -116,3 +118,27 @@ jobs:
             nativo/target/release/telalink.exe.sha256
             ${{ runner.temp }}/assistindo.png
           if-no-files-found: ignore
+
+
+      # Executavel aprovado nos testes vira a pre-release "nativo-ultima" (baixavel
+      # sem login, com SHA-256). O Atualizar-TelaLink-Nativo.bat baixa daqui.
+      - name: Publica o telalink.exe aprovado (pre-release nativo-ultima)
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/rust-nativo'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $d = 'nativo\target\release'
+          $curto = $env:GITHUB_SHA.Substring(0, 7)
+          $notas = "TelaLink nativo (Rust) para Windows - versao de teste da branch rust-nativo, commit $curto. Aprovado no CI (navegador real assistindo). Sem assinatura digital: o Windows avisa na primeira vez. Confira o SHA-256 em telalink.exe.sha256."
+          gh release view nativo-ultima *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release edit nativo-ultima --prerelease --target $env:GITHUB_SHA --notes $notas
+            gh release upload nativo-ultima "$d\telalink.exe" "$d\telalink.exe.sha256" --clobber
+          } else {
+            gh release create nativo-ultima "$d\telalink.exe" "$d\telalink.exe.sha256" --prerelease --target $env:GITHUB_SHA --title 'TelaLink nativo (Windows) - ultima versao de teste' --notes $notas
+          }
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::nao foi possivel publicar a pre-release'; exit 1 }
+          Write-Host "::notice::Publicado: https://github.com/$env:GH_REPO/releases/tag/nativo-ultima"

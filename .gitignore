@@ -13,3 +13,6 @@ logs/
 
 # TelaLink nativo: saida da compilacao (o executavel sai pelo CI, nunca pelo repositorio)
 nativo/target/
+
+# Atualizar-TelaLink-Nativo.bat: o telalink.exe baixado fica aqui (fora do Git)
+/bin/
