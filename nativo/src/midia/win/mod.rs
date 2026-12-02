@@ -186,6 +186,7 @@ struct Pipe {
     alvo_kbps: u32,
     kbps: u32,
     fps: u32,
+    brilho: Option<conversor::Brilho>,
 }
 
 fn alvo_kbps(op: &Opcoes, dst: (u32, u32)) -> u32 {
@@ -206,7 +207,7 @@ fn montar(d3d: &d3d::D3d, src: (u32, u32), op: &Opcoes) -> Result<Pipe, String> 
         match rapido {
             Ok((conv, enc)) => {
                 crate::log!("caminho rapido: {} ({}x{} -> {}x{}, {fps} q/s, {alvo} kbps)", enc.nome, src.0, src.1, dst.0, dst.1);
-                return Ok(Pipe { src, dst, caminho: Caminho::Gpu { conv }, enc, alvo_kbps: alvo, kbps: alvo, fps });
+                return Ok(Pipe { src, dst, caminho: Caminho::Gpu { conv }, enc, alvo_kbps: alvo, kbps: alvo, fps, brilho: None });
             }
             Err(e) => crate::log!("[AVISO] placa de video indisponivel para codificar ({e}); usando o processador"),
         }
@@ -215,7 +216,7 @@ fn montar(d3d: &d3d::D3d, src: (u32, u32), op: &Opcoes) -> Result<Pipe, String> 
     crate::log!("caminho de reserva: {} ({}x{} -> {}x{}, {fps} q/s, {alvo} kbps)", enc.nome, src.0, src.1, dst.0, dst.1);
     let leitor = conversor::LeitorCpu::novo(d3d, src)?;
     let tam = (dst.0 * dst.1 * 3 / 2) as usize;
-    Ok(Pipe { src, dst, caminho: Caminho::Cpu { leitor, nv12: vec![vec![0; tam]; ANEL] }, enc, alvo_kbps: alvo, kbps: alvo, fps })
+    Ok(Pipe { src, dst, caminho: Caminho::Cpu { leitor, nv12: vec![vec![0; tam]; ANEL] }, enc, alvo_kbps: alvo, kbps: alvo, fps, brilho: None })
 }
 
 fn abrir_fonte(d3d: &d3d::D3d, f: &Fonte) -> Result<captura::Captura, String> {
@@ -464,9 +465,30 @@ fn laco_video(hub: &Hub, c: &Controle) -> Result<(), String> {
                 p.kbps = novo_kbps;
                 p.enc.definir_banda(novo_kbps);
             }
+            // Tela preta? (video protegido por DRM, ou falha de captura): mede o
+            // que esta saindo. Com o cartao de pausa, nao conta.
+            let preto = match (ultimo, cartao_agora == Cartao::Nenhum) {
+                (Some(i), true) => match &p.caminho {
+                    Caminho::Gpu { conv } => {
+                        if p.brilho.is_none() {
+                            p.brilho = conversor::Brilho::novo(&d3d, p.dst.0, p.dst.1).ok();
+                        }
+                        p.brilho.as_mut().and_then(|b| b.medir(&d3d, conv.textura(i)))
+                    }
+                    Caminho::Cpu { nv12, .. } => Some(conversor::medir_preto(&nv12[i], p.dst.0 as usize, p.dst.1 as usize, p.dst.0 as usize)),
+                },
+                _ => None,
+            };
             let s = janela_seg.0.elapsed().as_secs_f32().max(0.001);
-            let eng = c.medidas.lock().unwrap().engasgos(p.fps);
+            let eng = {
+                let mut md = c.medidas.lock().unwrap();
+                if let Some(x) = preto {
+                    md.brilho(x.0, x.1);
+                }
+                md.engasgos(p.fps)
+            };
             let mut m = hub.midia.lock().unwrap();
+            m.preto = preto.map(|x| x.0).unwrap_or(0.0);
             m.fps = janela_seg.1 as f32 / s;
             m.kbps = (janela_seg.2 as f32 * 8.0 / 1000.0 / s) as u32;
             m.engasgos = eng as u32;

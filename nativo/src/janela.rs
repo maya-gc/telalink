@@ -45,6 +45,8 @@ struct Janela {
     uso: (f32, f32),
     ultima_medida: Instant,
     aviso: Option<(String, Instant)>,
+    /// Desde quando a imagem enviada esta praticamente toda preta.
+    preto_desde: Option<Instant>,
 }
 
 pub fn rodar(app: App, op: Opcoes) {
@@ -68,6 +70,7 @@ pub fn rodar(app: App, op: Opcoes) {
                 uso: (0.0, 0.0),
                 ultima_medida: Instant::now(),
                 aviso: None,
+                preto_desde: None,
             }))
         }),
     );
@@ -492,7 +495,23 @@ impl Janela {
         }
         ui.label(format!("TelaLink usando: {:.1}% do processador · {:.0} MB de memoria", self.uso.0, self.uso.1));
         if !m.som.is_empty() {
-            ui.label(format!("Som: {}", m.som));
+            ui.horizontal(|ui| {
+                ui.label(format!("Som: {}", m.som));
+                if hub.quantas_pessoas() > 0 {
+                    ui.add(egui::ProgressBar::new(m.nivel_som.sqrt().min(1.0)).desired_width(80.0)).on_hover_text("Nivel do som que esta saindo");
+                }
+            });
+        }
+        // Imagem toda preta por mais de 3 s: explica (em vez de parecer travado).
+        let toda_preta = m.preto > 0.97 && !self.op.pausado && hub.quantas_pessoas() > 0;
+        self.preto_desde = if toda_preta { self.preto_desde.or(Some(Instant::now())) } else { None };
+        if self.preto_desde.map(|t| t.elapsed() > Duration::from_secs(3)).unwrap_or(false) {
+            ui.colored_label(
+                AMARELO,
+                "A imagem esta saindo toda preta. Se for Netflix, Prime Video, Disney+, Max ou outro video protegido, \
+                 o proprio servico bloqueia a captura (protecao DRM) - acontece igual na versao web, no Discord e no Meet, \
+                 e o TelaLink respeita essa protecao. Videos comuns (YouTube, por exemplo) devem aparecer normalmente.",
+            );
         }
         if !m.erro.is_empty() {
             ui.colored_label(egui::Color32::from_rgb(240, 110, 90), format!("Problema: {}", m.erro));

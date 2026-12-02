@@ -23,6 +23,13 @@ pub struct Medidas {
     pub blocos_som: u64,
     /// Quadros-chave pedidos (alguem entrou, pediu, troca de opcao).
     pub chaves_pedidas: u64,
+    /// Amostras de som que vieram de verdade do dispositivo/programa (nao silencio inventado).
+    pub amostras_som_reais: u64,
+    /// Blocos de som enviados com algum som audivel (pico > -50 dB).
+    pub blocos_com_som: u64,
+    pub pico_som: f32,
+    /// (fracao preta, brilho medio) da imagem enviada, 1x por segundo.
+    brilhos: Vec<(f32, f32)>,
     pub faltas_som: u64,
     /// Intervalo entre quadros que SAIRAM do codificador (ms, relogio real).
     intervalos: VecDeque<f32>,
@@ -73,6 +80,10 @@ impl Medidas {
             maior_chave: 0,
             blocos_som: 0,
             chaves_pedidas: 0,
+            amostras_som_reais: 0,
+            blocos_com_som: 0,
+            pico_som: 0.0,
+            brilhos: Vec::new(),
             faltas_som: 0,
             intervalos: VecDeque::new(),
             intervalos_ts: VecDeque::new(),
@@ -96,6 +107,12 @@ impl Medidas {
             self.pendentes.pop_front();
         }
         self.pendentes.push_back((ts_us, Instant::now()));
+    }
+
+    pub fn brilho(&mut self, preto: f32, media: f32) {
+        if self.brilhos.len() < 3600 {
+            self.brilhos.push((preto, media));
+        }
     }
 
     pub fn recusou(&mut self) {
@@ -169,6 +186,11 @@ impl Medidas {
             "engasgos": self.engasgos(fps),
             "som_blocos_por_s": ((self.blocos_som as f32 / s) * 10.0).round() / 10.0,
             "som_faltas": self.faltas_som,
+            "som_amostras_reais_por_s": (self.amostras_som_reais as f32 / s) as u32,
+            "som_blocos_audiveis_por_s": ((self.blocos_com_som as f32 / s) * 10.0).round() / 10.0,
+            "som_pico": (self.pico_som * 1000.0).round() / 1000.0,
+            "imagem_preta_pct": resumo_de(self.brilhos.iter().map(|b| b.0 * 100.0).collect()),
+            "imagem_brilho_medio": resumo_de(self.brilhos.iter().map(|b| b.1).collect()),
         })
     }
 }

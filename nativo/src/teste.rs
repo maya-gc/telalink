@@ -177,7 +177,102 @@ fn listas() -> Value {
     })
 }
 
-fn todos_cenarios(hub: &Arc<Hub>, seg: u64) -> Value {
+/// Navegador de TESTE separado (perfil proprio em %TEMP%, fechado no fim):
+/// toca um video comum (sem DRM) com som, decodificado pela placa de video,
+/// como o YouTube. Nao mexe no navegador nem nas abas da pessoa.
+struct Navegador {
+    filho: std::process::Child,
+    perfil: PathBuf,
+    nome: String,
+}
+
+fn achar_navegador() -> Option<PathBuf> {
+    let var = |v: &str| std::env::var(v).ok().map(PathBuf::from);
+    let mut c = Vec::new();
+    for base in [var("ProgramFiles"), var("ProgramFiles(x86)"), var("LOCALAPPDATA")].into_iter().flatten() {
+        c.push(base.join("Google\\Chrome\\Application\\chrome.exe"));
+    }
+    for base in [var("ProgramFiles(x86)"), var("ProgramFiles")].into_iter().flatten() {
+        c.push(base.join("Microsoft\\Edge\\Application\\msedge.exe"));
+    }
+    c.into_iter().find(|p| p.exists())
+}
+
+impl Navegador {
+    fn abrir(pagina: &std::path::Path, tela_cheia: bool) -> Option<Self> {
+        let exe = achar_navegador()?;
+        let perfil = std::env::temp_dir().join("telalink-teste-navegador");
+        let url = format!("file:///{}", pagina.display().to_string().replace('\\', "/").replace(' ', "%20"));
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg(format!("--user-data-dir={}", perfil.display())).args([
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--autoplay-policy=no-user-gesture-required",
+            "--disable-session-crashed-bubble",
+        ]);
+        if tela_cheia {
+            cmd.arg("--start-fullscreen");
+        } else {
+            cmd.args(["--window-position=80,80", "--window-size=1280,760"]);
+        }
+        cmd.arg(format!("--app={url}"));
+        let filho = cmd.spawn().ok()?;
+        let nome = exe.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        crate::log!("teste local: navegador de teste aberto ({nome}, pid {}, tela cheia: {tela_cheia})", filho.id());
+        std::thread::sleep(Duration::from_secs(5)); // carrega a pagina e comeca o video
+        Some(Navegador { filho, perfil, nome })
+    }
+
+    fn janela(&self) -> Option<(isize, String)> {
+        let pid = self.filho.id();
+        midia::janelas().into_iter().find(|j| j.pid == pid).map(|j| (j.id.parse().unwrap_or(0), j.nome))
+    }
+}
+
+impl Drop for Navegador {
+    fn drop(&mut self) {
+        let _ = self.filho.kill();
+        let _ = self.filho.wait();
+        std::thread::sleep(Duration::from_secs(2));
+        let _ = std::fs::remove_dir_all(&self.perfil);
+    }
+}
+
+/// Video tocando num navegador: a imagem sai preta? o som chega?
+fn cenarios_de_video(hub: &Arc<Hub>, seg: u64, pagina: &std::path::Path, base: &Opcoes, resultados: &mut Vec<Value>) {
+    if !pagina.exists() {
+        resultados.push(json!({"cenario": "video_no_navegador", "erro": format!("pagina de teste nao encontrada: {}", pagina.display())}));
+        return;
+    }
+    match Navegador::abrir(pagina, false) {
+        Some(nav) => {
+            match nav.janela() {
+                Some((id, titulo)) => {
+                    let op = Opcoes {
+                        fonte: Fonte::Janela { id, titulo },
+                        fps: 30,
+                        som: Som::Programa { pid: nav.filho.id(), nome: nav.nome.clone() },
+                        ..base.clone()
+                    };
+                    resultados.push(cenario(hub, "video_janela_do_navegador_som_do_programa", op, seg, vec![]));
+                }
+                None => resultados.push(json!({"cenario": "video_janela_do_navegador", "erro": "janela do navegador de teste nao encontrada"})),
+            }
+            let op = Opcoes { fonte: Fonte::Tela(0), fps: 30, som: Som::Computador, ..base.clone() };
+            resultados.push(cenario(hub, "video_navegador_em_janela_tela_inteira_som_do_pc", op, seg, vec![]));
+        }
+        None => {
+            resultados.push(json!({"cenario": "video_no_navegador", "erro": "Chrome/Edge nao encontrado"}));
+            return;
+        }
+    }
+    if let Some(_nav) = Navegador::abrir(pagina, true) {
+        let op = Opcoes { fonte: Fonte::Tela(0), fps: 30, som: Som::Computador, ..base.clone() };
+        resultados.push(cenario(hub, "video_em_tela_cheia_som_do_pc", op, seg, vec![]));
+    }
+}
+
+fn todos_cenarios(hub: &Arc<Hub>, seg: u64, pagina: Option<PathBuf>) -> Value {
     let mut resultados = Vec::new();
     let base = Opcoes { fonte: Fonte::Tela(0), altura_max: 1080, fps: 60, som: Som::Computador, ..Opcoes::default() };
 
@@ -213,6 +308,9 @@ fn todos_cenarios(hub: &Arc<Hub>, seg: u64) -> Value {
         ),
     ];
     resultados.push(cenario(hub, "ajustes_ao_vivo", base.clone(), seg.max(8), ao_vivo));
+    if let Some(p) = &pagina {
+        cenarios_de_video(hub, seg, p, &base, &mut resultados);
+    }
     resultados.push(cenario(hub, "tela_720p_30_processador", Opcoes { altura_max: 720, fps: 30, so_software: true, ..base.clone() }, seg, vec![]));
     json!({
         "versao": env!("CARGO_PKG_VERSION"),
@@ -257,7 +355,7 @@ impl eframe::App for Animacao {
     }
 }
 
-pub fn rodar(hub: Arc<Hub>, seg: u64, arquivo: PathBuf) {
+pub fn rodar(hub: Arc<Hub>, seg: u64, arquivo: PathBuf, pagina: Option<PathBuf>) {
     let opcoes = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([960.0, 540.0]).with_position([40.0, 40.0]).with_title(TITULO),
         vsync: true,
@@ -272,7 +370,7 @@ pub fn rodar(hub: Arc<Hub>, seg: u64, arquivo: PathBuf) {
             let ctx = cc.egui_ctx.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(2));
-                let rel = todos_cenarios(&hub, seg);
+                let rel = todos_cenarios(&hub, seg, pagina);
                 let txt = serde_json::to_string_pretty(&rel).unwrap_or_default();
                 let _ = std::fs::write(&arquivo, &txt);
                 println!("{txt}");

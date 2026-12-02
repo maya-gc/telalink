@@ -174,3 +174,55 @@ impl LeitorCpu {
         Ok(&self.buf)
     }
 }
+
+/// Quanto da imagem enviada esta preta (0..1) e o brilho medio (0..255), a
+/// partir do plano Y de uma imagem NV12. Olha 1 a cada 4 pixels (rapido).
+pub fn medir_preto(y: &[u8], w: usize, h: usize, passo: usize) -> (f32, f32) {
+    let (mut pretos, mut soma, mut n) = (0u64, 0u64, 0u64);
+    for lin in (0..h).step_by(4) {
+        let Some(l) = y.get(lin * passo..lin * passo + w) else { break };
+        for &v in l.iter().step_by(4) {
+            pretos += (v < 24) as u64; // preto em faixa limitada = 16
+            soma += v as u64;
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return (0.0, 0.0);
+    }
+    (pretos as f32 / n as f32, soma as f32 / n as f32)
+}
+
+/// Diagnostico de "tela preta" no caminho da GPU: copia a imagem ja reduzida
+/// (NV12) para a memoria e so le no segundo seguinte - a placa nunca espera.
+pub struct Brilho {
+    leitura: ID3D11Texture2D,
+    w: u32,
+    h: u32,
+    copiada: bool,
+}
+
+impl Brilho {
+    pub fn novo(d3d: &D3d, w: u32, h: u32) -> Result<Self, String> {
+        let leitura = textura(d3d, w, h, DXGI_FORMAT_NV12, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ.0 as u32)?;
+        Ok(Brilho { leitura, w, h, copiada: false })
+    }
+
+    /// Le a copia anterior (se houver) e copia `atual` para a proxima leitura.
+    pub fn medir(&mut self, d3d: &D3d, atual: &ID3D11Texture2D) -> Option<(f32, f32)> {
+        let mut r = None;
+        unsafe {
+            if self.copiada {
+                let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                if d3d.ctx.Map(&self.leitura, 0, D3D11_MAP_READ, 0, Some(&mut m)).is_ok() {
+                    let y = std::slice::from_raw_parts(m.pData as *const u8, m.RowPitch as usize * self.h as usize);
+                    r = Some(medir_preto(y, self.w as usize, self.h as usize, m.RowPitch as usize));
+                    d3d.ctx.Unmap(&self.leitura, 0);
+                }
+            }
+            d3d.ctx.CopyResource(&self.leitura, atual);
+        }
+        self.copiada = true;
+        r
+    }
+}

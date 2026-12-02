@@ -61,6 +61,10 @@ pub struct InfoMidia {
     pub gpu: String,
     /// Quadros que sairam com atraso (> 2x o intervalo) nos ultimos instantes.
     pub engasgos: u32,
+    /// Quanto da imagem enviada esta preta (0..1), medido 1x por segundo.
+    pub preto: f32,
+    /// Pico do som enviado no ultimo segundo (0..1); 0 = silencio.
+    pub nivel_som: f32,
 }
 
 pub struct Hub {

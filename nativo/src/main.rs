@@ -39,6 +39,8 @@ pub struct Args {
     pub segundos: Option<u64>,
     pub teste_local: Option<u64>,
     pub relatorio: Option<String>,
+    /// Pagina com um video para o --teste-local tocar num navegador de teste.
+    pub video_teste: Option<String>,
 }
 
 fn ler_args() -> Result<Args, String> {
@@ -51,6 +53,7 @@ fn ler_args() -> Result<Args, String> {
         segundos: None,
         teste_local: None,
         relatorio: None,
+        video_teste: None,
     };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(x) = it.next() {
@@ -77,6 +80,7 @@ fn ler_args() -> Result<Args, String> {
                 a.sem_tunel = true;
             }
             "--relatorio" => a.relatorio = Some(it.next().ok_or("--relatorio precisa de um arquivo")?),
+            "--video-teste" => a.video_teste = Some(it.next().ok_or("--video-teste precisa de uma pagina")?),
             "--pasta-dados" => std::env::set_var("TELALINK_DATA_DIR", it.next().ok_or("--pasta-dados precisa de uma pasta")?),
             "--gerar-vetores" => {
                 // Para o teste de compatibilidade no CI: o navegador (crypto.js)
@@ -161,7 +165,7 @@ fn main() {
         #[cfg(feature = "janela")]
         {
             let arq = args.relatorio.clone().map(std::path::PathBuf::from).unwrap_or_else(|| hub.pasta.join("teste-local.json"));
-            teste::rodar(hub.clone(), seg, arq);
+            teste::rodar(hub.clone(), seg, arq, args.video_teste.clone().map(std::path::PathBuf::from));
         }
         #[cfg(not(feature = "janela"))]
         let _ = seg;

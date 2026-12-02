@@ -33,6 +33,10 @@ struct Entrada {
     cliente: IAudioClient,
     captura: IAudioCaptureClient,
     fila: VecDeque<f32>,
+    /// Aviso de "chegou som" (obrigatorio no som por programa).
+    evento: Option<HANDLE>,
+    /// Quadros de som entregues de verdade pelo Windows (diagnostico).
+    reais: u64,
 }
 
 fn formato() -> WAVEFORMATEX {
@@ -48,17 +52,30 @@ fn formato() -> WAVEFORMATEX {
 }
 
 impl Entrada {
-    fn abrir(cliente: IAudioClient, loopback: bool) -> Result<Self, String> {
+    /// `com_evento`: modo por aviso do Windows. O som por programa ("process
+    /// loopback") SO entrega amostras assim - lido so por consulta, ele fica
+    /// mudo para sempre (era o som sumindo ao escolher "so o programa").
+    fn abrir(cliente: IAudioClient, loopback: bool, com_evento: bool) -> Result<Self, String> {
         unsafe {
             // Pede 48 kHz estereo em ponto flutuante; o Windows converte se o aparelho usar outro formato.
             let mut flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
             if loopback {
                 flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
             }
+            if com_evento {
+                flags |= AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+            }
             cliente.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, &formato(), None).ctx("IAudioClient::Initialize")?;
+            let evento = if com_evento {
+                let e = CreateEventW(None, false, false, windows::core::PCWSTR::null()).ctx("CreateEventW")?;
+                cliente.SetEventHandle(e).ctx("SetEventHandle")?;
+                Some(e)
+            } else {
+                None
+            };
             let captura: IAudioCaptureClient = cliente.GetService().ctx("IAudioCaptureClient")?;
             cliente.Start().ctx("Start")?;
-            Ok(Entrada { cliente, captura, fila: VecDeque::with_capacity(MAX_FILA * 2) })
+            Ok(Entrada { cliente, captura, fila: VecDeque::with_capacity(MAX_FILA * 2), evento, reais: 0 })
         }
     }
 
@@ -75,6 +92,7 @@ impl Entrada {
                 let mut flags = 0u32;
                 self.captura.GetBuffer(&mut p, &mut quadros, &mut flags, None, None).ctx("GetBuffer")?;
                 let amostras = quadros as usize * CANAIS;
+                self.reais += quadros as u64;
                 if flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || p.is_null() {
                     self.fila.extend(std::iter::repeat(0.0).take(amostras));
                 } else {
@@ -105,6 +123,9 @@ impl Drop for Entrada {
     fn drop(&mut self) {
         unsafe {
             let _ = self.cliente.Stop();
+            if let Some(e) = self.evento.take() {
+                let _ = CloseHandle(e);
+            }
         }
     }
 }
@@ -199,13 +220,13 @@ fn abrir_principal(en: &IMMDeviceEnumerator, som: &Som) -> Result<Option<(Entrad
             Som::Nenhum => None,
             Som::Computador => {
                 let d = dispositivo(en, None, eRender)?;
-                Some((Entrada::abrir(d.Activate(CLSCTX_ALL, None).ctx("Activate IAudioClient")?, true)?, "todo o som do computador".into()))
+                Some((Entrada::abrir(d.Activate(CLSCTX_ALL, None).ctx("Activate IAudioClient")?, true, false)?, "todo o som do computador".into()))
             }
             Som::Dispositivo { id, nome } => {
                 let d = dispositivo(en, Some(id), eRender)?;
-                Some((Entrada::abrir(d.Activate(CLSCTX_ALL, None).ctx("Activate IAudioClient")?, true)?, format!("som de {nome}")))
+                Some((Entrada::abrir(d.Activate(CLSCTX_ALL, None).ctx("Activate IAudioClient")?, true, false)?, format!("som de {nome}")))
             }
-            Som::Programa { pid, nome } => Some((Entrada::abrir(cliente_do_programa(*pid)?, true)?, format!("so o som de {nome}"))),
+            Som::Programa { pid, nome } => Some((Entrada::abrir(cliente_do_programa(*pid)?, true, true)?, format!("so o som de {nome}"))),
         })
     }
 }
@@ -218,7 +239,7 @@ pub fn laco_som(hub: &Hub, c: &Controle) -> Result<(), String> {
     let mut mic = match &op.microfone {
         Some(id) => {
             let d = dispositivo(&en, Some(id), eCapture)?;
-            Some(Entrada::abrir(unsafe { d.Activate(CLSCTX_ALL, None) }.ctx("Activate microfone")?, false)?)
+            Some(Entrada::abrir(unsafe { d.Activate(CLSCTX_ALL, None) }.ctx("Activate microfone")?, false, false)?)
         }
         None => None,
     };
@@ -250,6 +271,8 @@ pub fn laco_som(hub: &Hub, c: &Controle) -> Result<(), String> {
     };
     let mut ganhos = ganhos_de(&op);
     let mut versao_vista = versao;
+    let mut reais_contados = 0u64;
+    let mut nivel = 0f32;
 
     while c.rodando.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(10));
@@ -268,6 +291,11 @@ pub fn laco_som(hub: &Hub, c: &Controle) -> Result<(), String> {
         if let Some(e) = mic.as_mut() {
             e.ler()?;
         }
+        let reais = principal.as_ref().map(|(e, _)| e.reais).unwrap_or(0) + mic.as_ref().map(|e| e.reais).unwrap_or(0);
+        if reais != reais_contados {
+            c.medidas.lock().unwrap().amostras_som_reais += reais - reais_contados;
+            reais_contados = reais;
+        }
         let alguem = hub.quantas_pessoas() > 0;
         let devidos = (inicio.elapsed().as_micros() as u64 * TAXA as u64 / 1_000_000).saturating_sub(FOLGA_QUADROS);
         while produzidos + BLOCO as u64 <= devidos {
@@ -285,11 +313,23 @@ pub fn laco_som(hub: &Hub, c: &Controle) -> Result<(), String> {
             if !alguem {
                 continue;
             }
-            bloco.iter_mut().for_each(|x| *x = x.clamp(-1.0, 1.0));
+            let mut pico = 0f32;
+            bloco.iter_mut().for_each(|x| {
+                *x = x.clamp(-1.0, 1.0);
+                pico = pico.max(x.abs());
+            });
             let n = cod.encode_float(&bloco, &mut saida).map_err(|e| format!("Opus: {e}"))?;
             hub.enviar_audio(&saida[..n], ts, 20_000, TAXA, CANAIS as u32);
+            nivel = (nivel * 0.95).max(pico);
+            if produzidos % (BLOCO as u64 * 10) == 0 {
+                hub.midia.lock().unwrap().nivel_som = nivel; // 5x por segundo, para o medidor da janela
+            }
             let mut m = c.medidas.lock().unwrap();
             m.blocos_som += 1;
+            m.pico_som = m.pico_som.max(pico);
+            if pico > 0.003 {
+                m.blocos_com_som += 1; // acima de -50 dB
+            }
             // Loopback sem nada tocando nao entrega amostras: isso nao e falta.
             if faltou && principal.is_none() {
                 m.faltas_som += 1;
