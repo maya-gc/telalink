@@ -200,9 +200,13 @@ fn achar_navegador() -> Option<PathBuf> {
 
 impl Navegador {
     fn abrir(pagina: &std::path::Path, tela_cheia: bool) -> Option<Self> {
+        let url = format!("file:///{}", pagina.display().to_string().replace('\\', "/").replace(' ', "%20"));
+        Self::abrir_url(&url, tela_cheia)
+    }
+
+    fn abrir_url(url: &str, tela_cheia: bool) -> Option<Self> {
         let exe = achar_navegador()?;
         let perfil = std::env::temp_dir().join("telalink-teste-navegador");
-        let url = format!("file:///{}", pagina.display().to_string().replace('\\', "/").replace(' ', "%20"));
         let mut cmd = std::process::Command::new(&exe);
         cmd.arg(format!("--user-data-dir={}", perfil.display())).args([
             "--no-first-run",
@@ -266,9 +270,25 @@ fn cenarios_de_video(hub: &Arc<Hub>, seg: u64, pagina: &std::path::Path, base: &
             return;
         }
     }
-    if let Some(_nav) = Navegador::abrir(pagina, true) {
+    if let Some(nav) = Navegador::abrir(pagina, true) {
         let op = Opcoes { fonte: Fonte::Tela(0), fps: 30, som: Som::Computador, ..base.clone() };
         resultados.push(cenario(hub, "video_em_tela_cheia_som_do_pc", op, seg, vec![]));
+        if let Some((id, titulo)) = nav.janela() {
+            let op =
+                Opcoes { fonte: Fonte::Janela { id, titulo }, fps: 30, som: Som::Programa { pid: nav.filho.id(), nome: nav.nome.clone() }, ..base.clone() };
+            resultados.push(cenario(hub, "video_em_tela_cheia_janela_som_do_programa", op, seg, vec![]));
+        }
+    }
+    // YouTube de verdade (video publico, sem DRM), no navegador de teste.
+    if let Some(nav) = Navegador::abrir_url("https://www.youtube.com/embed/aqz-KE-bpKQ?autoplay=1&mute=0", false) {
+        std::thread::sleep(Duration::from_secs(4)); // propaganda/carregamento
+        if let Some((id, titulo)) = nav.janela() {
+            let op =
+                Opcoes { fonte: Fonte::Janela { id, titulo }, fps: 30, som: Som::Programa { pid: nav.filho.id(), nome: nav.nome.clone() }, ..base.clone() };
+            resultados.push(cenario(hub, "youtube_janela_som_do_programa", op, seg, vec![]));
+        }
+        let op = Opcoes { fonte: Fonte::Tela(0), fps: 30, som: Som::Computador, ..base.clone() };
+        resultados.push(cenario(hub, "youtube_tela_som_do_pc", op, seg, vec![]));
     }
 }
 
