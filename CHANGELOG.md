@@ -1,5 +1,20 @@
 # Histórico de versões
 
+## 3.0.0-alpha.3 (branch `rust-nativo`) — 2026-12-02
+
+### Vídeo preto e som sumindo
+- **Corrigido: som "só deste programa" ficava mudo.**
+  - O Windows só entrega o som de um programa no modo "com aviso", e o TelaLink só consultava, então nunca chegava amostra.
+  - Agora chega o som real: no PC real, 48 mil amostras/s, com volume.
+- **Imagem preta: diagnóstico e explicação na janela.**
+  - O TelaLink mede, 1x por segundo, quanto da imagem enviada está preta, sem travar a placa (lê a cópia no segundo seguinte).
+  - Se fica tudo preto por mais de 3 s, a janela explica: Netflix, Prime Video, Disney+ e Max bloqueiam a captura (DRM). É o mesmo comportamento da versão web, do Discord e do Meet. O TelaLink respeita essa proteção.
+- **Medidor de nível do som** na janela, ao vivo.
+- **Teste local com vídeo** (`--video-teste pagina.html`): abre um navegador de teste separado, com perfil próprio que é apagado no fim. Mede:
+  - um vídeo local decodificado na placa (em janela e em tela cheia, capturando a tela ou só a janela);
+  - o **YouTube de verdade**.
+- **Medido no PC real (RTX 5060 Ti):** em todos esses casos a imagem saiu com conteúdo (0% preta) e o som saiu audível, tanto do PC inteiro quanto só do navegador.
+
 ## 3.0.0-alpha.2 (branch `rust-nativo`) — 2026-12-01
 
 ### Janela completa, como a versão web
