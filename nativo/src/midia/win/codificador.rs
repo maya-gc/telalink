@@ -74,23 +74,22 @@ fn definir(c: &ICodecAPI, chave: &GUID, v: VARIANT) -> bool {
 const GOP_SEGUNDOS: u32 = 60;
 
 /// Ajustes para transmissao ao vivo. Devolve quais o codificador aceitou (registro).
-fn ajustes_de_codec(c: &ICodecAPI, fps: u32, kbps: u32, detalhe: bool) -> String {
+fn ajustes_de_codec(c: &ICodecAPI, fps: u32, kbps: u32, qualidade: u32) -> String {
     let r = [
         ("CBR", definir(c, &CODECAPI_AVEncCommonRateControlMode, VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32))),
         ("banda", definir(c, &CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(kbps * 1000))),
         ("baixa latencia", definir(c, &CODECAPI_AVLowLatencyMode, VARIANT::from(true))),
         ("GOP", definir(c, &CODECAPI_AVEncMPVGOPSize, VARIANT::from(GOP_SEGUNDOS * fps))),
         ("sem B", definir(c, &CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0u32))),
-        // Movimento: prioriza velocidade (menos carga). Detalhes (texto): mais
-        // capricho por quadro, a placa aguenta porque a tela muda pouco.
-        ("qualidade", definir(c, &CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(if detalhe { 80u32 } else { 40u32 }))),
+        // Preset escolhido (0 = mais rapido .. 100 = mais capricho).
+        ("qualidade", definir(c, &CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(qualidade.min(100)))),
     ];
     r.iter().map(|(n, ok)| format!("{n}={}", if *ok { "ok" } else { "recusado" })).collect::<Vec<_>>().join(" ")
 }
 
 impl Codificador {
     /// Tenta cada codificador de placa de video instalado, do melhor para o pior.
-    pub fn hardware(d3d: &D3d, w: u32, h: u32, fps: u32, kbps: u32, detalhe: bool) -> Result<Self, String> {
+    pub fn hardware(d3d: &D3d, w: u32, h: u32, fps: u32, kbps: u32, qualidade: u32, fabricante: Option<&str>) -> Result<Self, String> {
         let ativadores = enumerar(MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER)?;
         if ativadores.is_empty() {
             return Err("nenhum codificador H.264 de placa de video".into());
@@ -98,7 +97,13 @@ impl Codificador {
         let mut erros = Vec::new();
         for a in ativadores {
             let nome = nome_de(&a);
-            match Self::configurar(Some(a.clone()), nome.clone(), Some(d3d), w, h, fps, kbps, detalhe) {
+            if let Some(f) = fabricante {
+                if !nome.to_lowercase().contains(f) {
+                    erros.push(format!("{nome}: nao e da placa escolhida"));
+                    continue;
+                }
+            }
+            match Self::configurar(Some(a.clone()), nome.clone(), Some(d3d), w, h, fps, kbps, qualidade) {
                 Ok(c) => return Ok(c),
                 Err(e) => {
                     unsafe {
@@ -112,12 +117,12 @@ impl Codificador {
     }
 
     /// Codificador por software do Windows (Microsoft H.264 Encoder).
-    pub fn software(w: u32, h: u32, fps: u32, kbps: u32, detalhe: bool) -> Result<Self, String> {
+    pub fn software(w: u32, h: u32, fps: u32, kbps: u32, qualidade: u32) -> Result<Self, String> {
         let ativadores = enumerar(MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER)?;
         let mut erros = Vec::new();
         for a in ativadores {
             let nome = nome_de(&a);
-            match Self::configurar(Some(a.clone()), nome.clone(), None, w, h, fps, kbps, detalhe) {
+            match Self::configurar(Some(a.clone()), nome.clone(), None, w, h, fps, kbps, qualidade) {
                 Ok(c) => return Ok(c),
                 Err(e) => erros.push(format!("{nome}: {e}")),
             }
@@ -126,7 +131,7 @@ impl Codificador {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn configurar(ativador: Option<IMFActivate>, nome: String, d3d: Option<&D3d>, w: u32, h: u32, fps: u32, kbps: u32, detalhe: bool) -> Result<Self, String> {
+    fn configurar(ativador: Option<IMFActivate>, nome: String, d3d: Option<&D3d>, w: u32, h: u32, fps: u32, kbps: u32, qualidade: u32) -> Result<Self, String> {
         unsafe {
             let mft: IMFTransform = ativador.as_ref().ok_or("sem ativador")?.ActivateObject().ctx("ActivateObject")?;
             let attrs = mft.GetAttributes().ok();
@@ -152,7 +157,7 @@ impl Codificador {
             // Alguns codificadores (o do Windows, por exemplo) so aceitam o
             // intervalo de quadros-chave ANTES dos formatos; outros, depois. Vai nos dois.
             if let Ok(c) = mft.cast::<ICodecAPI>() {
-                let ok = ajustes_de_codec(&c, fps, kbps, detalhe);
+                let ok = ajustes_de_codec(&c, fps, kbps, qualidade);
                 crate::log!("ajustes do codificador (antes dos formatos): {ok}");
             }
 
@@ -192,7 +197,7 @@ impl Codificador {
 
             let codec: Option<ICodecAPI> = mft.cast().ok();
             if let Some(c) = &codec {
-                let ok = ajustes_de_codec(c, fps, kbps, detalhe);
+                let ok = ajustes_de_codec(c, fps, kbps, qualidade);
                 crate::log!("ajustes do codificador (depois dos formatos): {ok}");
             }
 

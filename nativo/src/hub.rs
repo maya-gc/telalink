@@ -5,10 +5,12 @@
 //! UMA vez e enviado a todos; quem tem fila grande (internet lenta) recebe so
 //! quadros-chave ate a fila esvaziar, sem atrasar os outros.
 
+use crate::ajustes::{Ajustes, Seguranca};
 use crate::cripto::{self, Canal, Chaves};
+use crate::direto::{self, Direto, Ponte};
 use crate::pacote;
 use crate::sala::Sala;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -38,6 +40,8 @@ pub struct Pessoa {
     pub ip: String,
     pub desde: Instant,
     pub atraso_ms: Option<(u32, Instant)>,
+    /// Como esta recebendo: "direta" (WebRTC) ou "retransmissao".
+    pub transporte: String,
 }
 
 #[derive(Clone, Default)]
@@ -83,13 +87,47 @@ pub struct Hub {
     falhas_ip: Mutex<HashMap<String, (u32, Instant)>>,
     pub transmitindo: AtomicBool,
     pub eventos: Mutex<Vec<String>>,
+    pub ajustes: Mutex<Ajustes>,
+    direto: Mutex<Option<Arc<Direto>>>,
+}
+
+/// A conexao direta conversa com o hub por aqui (sem prender o hub vivo).
+struct PonteHub(std::sync::Weak<Hub>);
+
+impl Ponte for PonteHub {
+    fn sinal(&self, id: &str, msg: Value) {
+        if let Some(h) = self.0.upgrade() {
+            h.enviar_sinal(id, &msg);
+        }
+    }
+    fn quadro_chave(&self) {
+        if let Some(h) = self.0.upgrade() {
+            h.solicitar_chave(false);
+        }
+    }
+    fn estado(&self, id: &str, conectado: bool) {
+        if let Some(h) = self.0.upgrade() {
+            if let Some(p) = h.pessoas.lock().unwrap().get_mut(id) {
+                if conectado {
+                    p.transporte = "direta".into();
+                }
+            }
+            if conectado {
+                h.solicitar_chave(true);
+            }
+        }
+    }
+    fn log(&self, texto: String) {
+        crate::log!("{texto}");
+    }
 }
 
 impl Hub {
     pub fn novo(pasta: PathBuf) -> Arc<Self> {
         let sala = Sala::carregar_ou_criar(&pasta);
         let chaves = cripto::derivar(&sala.chave_bytes(), &sala.id);
-        Arc::new(Hub {
+        let ajustes = Ajustes::carregar(&pasta);
+        let hub = Arc::new(Hub {
             pasta,
             sala: Mutex::new(sala),
             chaves: Mutex::new(chaves),
@@ -105,7 +143,56 @@ impl Hub {
             falhas_ip: Mutex::new(HashMap::new()),
             transmitindo: AtomicBool::new(false),
             eventos: Mutex::new(Vec::new()),
-        })
+            ajustes: Mutex::new(ajustes),
+            direto: Mutex::new(None),
+        });
+        match Direto::novo(Arc::new(PonteHub(Arc::downgrade(&hub)))) {
+            Ok(d) => *hub.direto.lock().unwrap() = Some(d),
+            Err(e) => crate::log!("[AVISO] conexao direta indisponivel: {e} (todos pela retransmissao)"),
+        }
+        hub
+    }
+
+    fn direto(&self) -> Option<Arc<Direto>> {
+        self.direto.lock().unwrap().clone()
+    }
+
+    /// Mensagem de sinalizacao cifrada para uma pessoa.
+    pub fn enviar_sinal(&self, id: &str, msg: &Value) {
+        let mut p = self.pessoas.lock().unwrap();
+        if let Some(pessoa) = p.get_mut(id) {
+            let s = pessoa.canal.selar("h2v", msg);
+            let _ = pessoa.tx.send(Saida::Texto(json!({"type": "signal", "from": "host", "data": s}).to_string()));
+        }
+    }
+
+    /// Esta pessoa pode receber pela conexao direta agora?
+    fn cabe_direto(&self) -> bool {
+        let a = self.ajustes.lock().unwrap().clone();
+        a.seguranca == Seguranca::Padrao && self.direto().map(|d| d.quantos() < a.max_direto as usize).unwrap_or(false)
+    }
+
+    /// Banda que os navegadores diretos dizem aguentar (kbps).
+    pub fn banda_direta(&self) -> Option<u32> {
+        self.direto().and_then(|d| d.banda_kbps())
+    }
+
+    /// Ajustes mudaram: a politica de seguranca vale na hora para quem ja assiste.
+    pub fn aplicar_ajustes(&self, novo: Ajustes) {
+        let antes = std::mem::replace(&mut *self.ajustes.lock().unwrap(), novo.clone());
+        novo.salvar(&self.pasta);
+        if antes.seguranca != novo.seguranca {
+            let politica = if novo.seguranca == Seguranca::Maxima { "relay" } else { "auto" };
+            if novo.seguranca == Seguranca::Maxima {
+                if let Some(d) = self.direto() {
+                    d.fechar_todos();
+                }
+            }
+            let ids: Vec<String> = self.pessoas.lock().unwrap().keys().cloned().collect();
+            for id in ids {
+                self.enviar_sinal(&id, &json!({"kind": "policy", "policy": politica}));
+            }
+        }
     }
 
     pub fn evento(&self, txt: impl Into<String>) {
@@ -223,19 +310,39 @@ impl Hub {
         let sala = self.sala();
         let chaves = self.chaves.lock().unwrap().clone();
         let mut canal = Canal::novo(chaves.sinalizacao, format!("{}|{}", sala.id, id));
-        // Fase 1: sempre pela retransmissao cifrada (a conexao direta WebRTC vem na fase 2).
-        let ola = canal.selar("h2v", &json!({"kind": "hello", "policy": "relay"}));
-        let _ = tx.send(Saida::Texto(json!({"type": "viewer-accepted", "viewerId": id, "iceServers": []}).to_string()));
+        // Como na versao web: conexao direta (WebRTC) enquanto couber; senao, ou
+        // na Seguranca maxima, pela retransmissao cifrada de ponta a ponta.
+        let direto = self.cabe_direto();
+        let ola = canal.selar("h2v", &json!({"kind": "hello", "policy": if direto { "auto" } else { "relay" }}));
+        let _ = tx.send(Saida::Texto(json!({"type": "viewer-accepted", "viewerId": id, "iceServers": direto::ice_servers_json()}).to_string()));
         let _ = tx.send(Saida::Texto(json!({"type": "signal", "from": "host", "data": ola}).to_string()));
-        self.pessoas
-            .lock()
-            .unwrap()
-            .insert(id.to_string(), Pessoa { tx, na_fila, canal, retransmissao: false, precisa_chave: true, ip, desde: Instant::now(), atraso_ms: None });
+        self.pessoas.lock().unwrap().insert(
+            id.to_string(),
+            Pessoa {
+                tx,
+                na_fila,
+                canal,
+                retransmissao: false,
+                precisa_chave: true,
+                ip,
+                desde: Instant::now(),
+                atraso_ms: None,
+                transporte: "conectando".into(),
+            },
+        );
+        if direto {
+            if let Some(d) = self.direto() {
+                d.oferecer(id);
+            }
+        }
         let n = self.pessoas.lock().unwrap().len();
         self.evento(format!("Alguem entrou ({n} assistindo)."));
     }
 
     pub fn sair(&self, id: &str) {
+        if let Some(d) = self.direto() {
+            d.fechar(id);
+        }
         if self.pessoas.lock().unwrap().remove(id).is_some() {
             let n = self.pessoas.lock().unwrap().len();
             self.evento(format!("Alguem saiu ({n} assistindo)."));
@@ -243,6 +350,9 @@ impl Hub {
     }
 
     pub fn remover(&self, id: &str) {
+        if let Some(d) = self.direto() {
+            d.fechar(id);
+        }
         if let Some(p) = self.pessoas.lock().unwrap().remove(id) {
             let _ = p.tx.send(Saida::Texto(json!({"type": "kicked"}).to_string()));
             let _ = p.tx.send(Saida::Fechar);
@@ -252,17 +362,39 @@ impl Hub {
 
     /// Mensagem de sinalizacao cifrada vinda de quem assiste.
     pub fn sinal(&self, id: &str, env: &cripto::Envelope) {
-        let mut p = self.pessoas.lock().unwrap();
-        let Some(pessoa) = p.get_mut(id) else { return };
-        match pessoa.canal.abrir("v2h", env) {
-            Ok(v) => {
-                if v["kind"] == "want-p2p" {
-                    // Sem conexao direta nesta fase: fica na retransmissao.
-                    let r = pessoa.canal.selar("h2v", &json!({"kind": "policy", "policy": "relay"}));
-                    let _ = pessoa.tx.send(Saida::Texto(json!({"type": "signal", "from": "host", "data": r}).to_string()));
+        let v = {
+            let mut p = self.pessoas.lock().unwrap();
+            let Some(pessoa) = p.get_mut(id) else { return };
+            match pessoa.canal.abrir("v2h", env) {
+                Ok(v) => {
+                    if v["kind"] == "transport" {
+                        pessoa.transporte = v["mode"].as_str().unwrap_or("").chars().take(30).collect();
+                    }
+                    v
+                }
+                Err(e) => {
+                    crate::log!("sinalizacao recusada: {e}");
+                    return;
                 }
             }
-            Err(e) => crate::log!("sinalizacao recusada: {e}"),
+        };
+        match v["kind"].as_str() {
+            Some("sdp") | Some("ice") => {
+                if let Some(d) = self.direto() {
+                    d.sinal_de(id, &v);
+                }
+            }
+            Some("want-p2p") => {
+                let ja_tem = self.direto().map(|d| d.tem(id)).unwrap_or(false);
+                if !ja_tem && self.cabe_direto() {
+                    if let Some(d) = self.direto() {
+                        d.oferecer(id);
+                    }
+                } else if !ja_tem {
+                    self.enviar_sinal(id, &json!({"kind": "policy", "policy": "relay"}));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -270,6 +402,15 @@ impl Hub {
         if let Some(p) = self.pessoas.lock().unwrap().get_mut(id) {
             p.retransmissao = sim;
             p.precisa_chave = true;
+            if sim {
+                p.transporte = "retransmissao".into();
+            }
+        }
+        // Foi para a retransmissao: a conexao direta dela (se havia) libera a vaga.
+        if sim {
+            if let Some(d) = self.direto() {
+                d.fechar(id);
+            }
         }
         if sim {
             self.solicitar_chave(true);
@@ -325,6 +466,12 @@ impl Hub {
 
     // ------------------------------------------------------------ saida
     pub fn enviar_video(&self, dados: &[u8], chave_quadro: bool, ts_us: i64, dur_us: u32, w: u32, h: u32) {
+        if let Some(d) = self.direto() {
+            d.enviar_video(dados, ts_us, dur_us);
+        }
+        if !self.pessoas.lock().unwrap().values().any(|x| x.retransmissao) {
+            return; // ninguem na retransmissao: nem cifra o pacote
+        }
         let seq = self.vseq.fetch_add(1, Ordering::Relaxed);
         let meta = chave_quadro.then(|| json!({"codec": CODEC_H264, "w": w, "h": h}).to_string());
         let chave = self.chaves.lock().unwrap().midia;
@@ -333,6 +480,12 @@ impl Hub {
     }
 
     pub fn enviar_audio(&self, dados: &[u8], ts_us: i64, dur_us: u32, taxa: u32, canais: u32) {
+        if let Some(d) = self.direto() {
+            d.enviar_audio(dados, dur_us);
+        }
+        if !self.pessoas.lock().unwrap().values().any(|x| x.retransmissao) {
+            return;
+        }
         let seq = self.aseq.fetch_add(1, Ordering::Relaxed);
         let meta = json!({"sr": taxa, "ch": canais}).to_string();
         let chave = self.chaves.lock().unwrap().midia;
@@ -389,6 +542,9 @@ impl Hub {
 
     /// Fim da transmissao: avisa quem assiste (o link continua valendo).
     pub fn encerrar(&self) {
+        if let Some(d) = self.direto() {
+            d.fechar_todos();
+        }
         let p = self.pessoas.lock().unwrap();
         for pessoa in p.values() {
             let _ = pessoa.tx.send(Saida::Texto(json!({"type": "host-left"}).to_string()));

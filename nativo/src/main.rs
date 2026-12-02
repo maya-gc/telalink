@@ -11,7 +11,9 @@
 
 #![cfg_attr(all(windows, feature = "janela", not(debug_assertions)), windows_subsystem = "windows")]
 
+mod ajustes;
 mod cripto;
+mod direto;
 mod estatisticas;
 mod hub;
 #[cfg(feature = "janela")]
@@ -65,7 +67,7 @@ fn ler_args() -> Result<Args, String> {
             "--sem-janela" => a.sem_janela = true,
             "--sem-link-externo" => a.sem_tunel = true,
             "--sem-som" => a.op.som = midia::Som::Nenhum,
-            "--so-software" => a.op.so_software = true,
+            "--so-software" => a.op.codificador = midia::Processamento::Processador,
             "--porta" => a.porta = num("--porta")? as u16,
             "--tela" => a.op.fonte = midia::Fonte::Tela(num("--tela")?.saturating_sub(1) as usize),
             "--altura" => a.op.altura_max = num("--altura")? as u32,
@@ -77,7 +79,6 @@ fn ler_args() -> Result<Args, String> {
                     it.next();
                 }
                 a.teste_local = Some(n.unwrap_or(15).clamp(5, 120));
-                a.sem_tunel = true;
             }
             "--relatorio" => a.relatorio = Some(it.next().ok_or("--relatorio precisa de um arquivo")?),
             "--video-teste" => a.video_teste = Some(it.next().ok_or("--video-teste precisa de uma pagina")?),
@@ -151,13 +152,12 @@ fn main() {
     };
     log!("servidor local em 127.0.0.1:{porta}");
 
-    let tunel = if args.sem_tunel {
+    if args.sem_tunel {
         *hub.link.lock().unwrap() =
             hub::Link { estado: "pronto".into(), base: Some(format!("http://127.0.0.1:{porta}")), provedor: "so neste computador".into(), erro: String::new() };
-        None
     } else {
-        Some(tunel::iniciar(hub.clone(), porta))
-    };
+        tunel::religar(&hub, porta);
+    }
 
     let app = App { hub: hub.clone(), porta };
     let op = if args.op_na_linha { args.op.clone() } else { midia::carregar_opcoes(&hub.pasta) };
@@ -175,9 +175,7 @@ fn main() {
         #[cfg(feature = "janela")]
         janela::rodar(app, op);
     }
-    if let Some(t) = tunel {
-        t.parar();
-    }
+    tunel::desligar();
     log!("TelaLink encerrado");
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "telalink"
-version = "3.0.0-alpha.3"
+version = "3.0.0-beta.1"
 edition = "2021"
 description = "TelaLink nativo: transmite a tela com a placa de video, sem navegador para quem transmite"
 license = "MIT"
@@ -17,7 +17,10 @@ default = ["janela"]
 janela = ["dep:eframe"]
 
 [dependencies]
-tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "time", "macros"] }
+tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "net", "sync", "time", "macros"] }
+# Conexao direta (WebRTC) com quem assiste, como na versao web (P2P, DTLS-SRTP).
+webrtc = "0.12"
+bytes = "1"
 axum = { version = "0.7", default-features = false, features = ["http1", "ws", "tokio", "query"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 serde = { version = "1", features = ["derive"] }
@@ -30,6 +33,9 @@ base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
 subtle = "2"
 eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts"], optional = true }
+
+# Teste local: controla o navegador de teste pelo DevTools (so 127.0.0.1).
+tungstenite = "0.24"
 
 [target.'cfg(windows)'.dependencies]
 opus = "0.3"

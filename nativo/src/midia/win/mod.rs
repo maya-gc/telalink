@@ -119,7 +119,8 @@ pub fn iniciar_video(hub: Arc<Hub>, c: Arc<Controle>) -> JoinHandle<()> {
             while c.rodando.load(Ordering::Relaxed) {
                 let inicio = Instant::now();
                 match laco_video(&hub, &c) {
-                    Ok(()) => break,
+                    Ok(true) => continue, // trocou a placa de video: recomeca nela
+                    Ok(false) => break,
                     Err(e) => {
                         if inicio.elapsed() > Duration::from_secs(30) {
                             falhas = 0; // funcionou um tempo: nao e falha repetida
@@ -201,9 +202,11 @@ fn montar(d3d: &d3d::D3d, src: (u32, u32), op: &Opcoes) -> Result<Pipe, String> 
     let dst = tamanho_saida(src.0, src.1, super::altura_de(op.altura_max));
     let alvo = alvo_kbps(op, dst);
     let fps = op.fps.clamp(5, 60);
-    if !op.so_software {
+    // Texto/detalhes: no minimo o capricho alto (a tela muda pouco, sobra placa).
+    let qualidade = op.preset.valor().max(if op.detalhe { 80 } else { 0 });
+    if op.codificador != super::Processamento::Processador {
         let rapido = conversor::ConversorGpu::novo(d3d, src, dst, ANEL)
-            .and_then(|conv| Codificador::hardware(d3d, dst.0, dst.1, fps, alvo, op.detalhe).map(|enc| (conv, enc)));
+            .and_then(|conv| Codificador::hardware(d3d, dst.0, dst.1, fps, alvo, qualidade, op.codificador.fabricante()).map(|enc| (conv, enc)));
         match rapido {
             Ok((conv, enc)) => {
                 crate::log!("caminho rapido: {} ({}x{} -> {}x{}, {fps} q/s, {alvo} kbps)", enc.nome, src.0, src.1, dst.0, dst.1);
@@ -212,7 +215,7 @@ fn montar(d3d: &d3d::D3d, src: (u32, u32), op: &Opcoes) -> Result<Pipe, String> 
             Err(e) => crate::log!("[AVISO] placa de video indisponivel para codificar ({e}); usando o processador"),
         }
     }
-    let enc = Codificador::software(dst.0, dst.1, fps, alvo, op.detalhe)?;
+    let enc = Codificador::software(dst.0, dst.1, fps, alvo, qualidade)?;
     crate::log!("caminho de reserva: {} ({}x{} -> {}x{}, {fps} q/s, {alvo} kbps)", enc.nome, src.0, src.1, dst.0, dst.1);
     let leitor = conversor::LeitorCpu::novo(d3d, src)?;
     let tam = (dst.0 * dst.1 * 3 / 2) as usize;
@@ -244,15 +247,15 @@ enum Cartao {
     Fechada,
 }
 
-fn laco_video(hub: &Hub, c: &Controle) -> Result<(), String> {
+fn laco_video(hub: &Hub, c: &Controle) -> Result<bool, String> {
     use windows::Win32::Media::MediaFoundation::{MFStartup, MFSTARTUP_FULL, MF_VERSION};
     use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
     unsafe {
         let _ = RoInitialize(RO_INIT_MULTITHREADED);
         MFStartup(MF_VERSION, MFSTARTUP_FULL).ctx("MFStartup")?;
     }
-    let d3d = d3d::D3d::novo()?;
     let mut op = c.opcoes();
+    let d3d = d3d::D3d::novo(op.codificador.fabricante())?;
     let mut versao = c.versao();
     {
         let mut m = hub.midia.lock().unwrap();
@@ -282,13 +285,20 @@ fn laco_video(hub: &Hub, c: &Controle) -> Result<(), String> {
         let v = c.versao();
         if v != versao {
             let novo = c.opcoes();
+            if novo.codificador != op.codificador {
+                return Ok(true); // outra placa: recomeca com o dispositivo dela
+            }
             if novo.fonte != op.fonte {
                 cap = None;
                 tentar_abrir = Instant::now();
                 cartao_atual = Cartao::Nenhum;
                 hub.pedir_chave.store(true, Ordering::Relaxed);
             }
-            let refazer = novo.altura_max != op.altura_max || novo.fps != op.fps || novo.so_software != op.so_software || novo.detalhe != op.detalhe;
+            let refazer = novo.altura_max != op.altura_max
+                || novo.fps != op.fps
+                || novo.codificador != op.codificador
+                || novo.preset != op.preset
+                || novo.detalhe != op.detalhe;
             if refazer {
                 // Remonta com as opcoes novas. A captura recomeca junto: ela entrega
                 // a imagem atual na hora (com a tela parada nao viria quadro novo).
@@ -460,7 +470,13 @@ fn laco_video(hub: &Hub, c: &Controle) -> Result<(), String> {
         // ---------------------------------------------- a cada segundo
         if ultimo_ajuste.elapsed() >= Duration::from_secs(1) {
             ultimo_ajuste = Instant::now();
-            let novo_kbps = ajustar_banda(p.kbps, p.alvo_kbps, hub.atraso_para_banda());
+            // Quem recebe direto (WebRTC) informa quanto aguenta (REMB): o
+            // codificador nao passa disso (senao a imagem trava do lado de la).
+            let mut alvo = p.alvo_kbps;
+            if let Some(r) = hub.banda_direta() {
+                alvo = alvo.min((r as f64 * 0.9) as u32).max(800);
+            }
+            let novo_kbps = ajustar_banda(p.kbps, alvo, hub.atraso_para_banda());
             if (novo_kbps as f64 - p.kbps as f64).abs() / p.kbps as f64 >= 0.07 {
                 p.kbps = novo_kbps;
                 p.enc.definir_banda(novo_kbps);
@@ -500,7 +516,7 @@ fn laco_video(hub: &Hub, c: &Controle) -> Result<(), String> {
             janela_seg = (Instant::now(), 0, 0);
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Monta conversao + codificador e atualiza o que a janela mostra.

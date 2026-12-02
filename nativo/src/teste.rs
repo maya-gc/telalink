@@ -154,7 +154,7 @@ fn cenario(hub: &Arc<Hub>, nome: &str, op: Opcoes, seg: u64, acoes: Vec<(u64, &'
     midia::parar(hub, &c);
     json!({
         "cenario": nome,
-        "opcoes": {"fonte": format!("{:?}", op.fonte), "altura_max": op.altura_max, "fps": op.fps, "so_software": op.so_software, "som": format!("{:?}", op.som)},
+        "opcoes": {"fonte": format!("{:?}", op.fonte), "altura_max": op.altura_max, "fps": op.fps, "processamento": op.codificador.nome(), "preset": op.preset.nome(), "som": format!("{:?}", op.som)},
         "codificador": m.codificador, "na_placa": m.na_placa, "gpu": m.gpu, "enviando": format!("{}x{}", m.largura, m.altura),
         "som": m.som, "erro": m.erro,
         "cpu_pct": (cpu * 10.0).round() / 10.0, "ram_mb": ram.round(),
@@ -214,8 +214,12 @@ impl Navegador {
     }
 
     fn abrir_url(url: &str, tela_cheia: bool) -> Option<Self> {
+        Self::abrir_com(url, tela_cheia, "telalink-teste-navegador", &[])
+    }
+
+    fn abrir_com(url: &str, tela_cheia: bool, perfil_nome: &str, extra: &[String]) -> Option<Self> {
         let exe = achar_navegador()?;
-        let perfil = std::env::temp_dir().join("telalink-teste-navegador");
+        let perfil = std::env::temp_dir().join(perfil_nome);
         let mut cmd = std::process::Command::new(&exe);
         cmd.arg(format!("--user-data-dir={}", perfil.display())).args([
             "--no-first-run",
@@ -228,6 +232,7 @@ impl Navegador {
         } else {
             cmd.args(["--window-position=80,80", "--window-size=1280,760"]);
         }
+        cmd.args(extra);
         cmd.arg(format!("--app={url}"));
         let filho = cmd.spawn().ok()?;
         let nome = exe.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -301,9 +306,165 @@ fn cenarios_de_video(hub: &Arc<Hub>, seg: u64, pagina: &std::path::Path, base: &
     }
 }
 
+// ------------------------------------------------------------------ espectador real
+/// Controle do navegador de teste pelo DevTools (so 127.0.0.1): entra na sala
+/// pelo LINK PUBLICO com o PIN, como uma pessoa, e le o que ela recebe.
+struct Cdp {
+    ws: tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
+    id: u64,
+}
+
+impl Cdp {
+    fn conectar(porta: u16) -> Result<Self, String> {
+        use std::io::{Read, Write};
+        let mut ultimo_erro = String::new();
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(500));
+            let r = (|| -> Result<Self, String> {
+                let mut t = std::net::TcpStream::connect(("127.0.0.1", porta)).map_err(|e| e.to_string())?;
+                t.set_read_timeout(Some(Duration::from_secs(5))).ok();
+                write!(t, "GET /json/list HTTP/1.1\r\nHost: 127.0.0.1:{porta}\r\nConnection: close\r\n\r\n").map_err(|e| e.to_string())?;
+                let mut resp = String::new();
+                t.read_to_string(&mut resp).map_err(|e| e.to_string())?;
+                let corpo = resp.split("\r\n\r\n").nth(1).ok_or("resposta sem corpo")?;
+                let lista: Value = serde_json::from_str(corpo).map_err(|e| e.to_string())?;
+                let url = lista
+                    .as_array()
+                    .and_then(|a| a.iter().find(|x| x["type"] == "page"))
+                    .and_then(|x| x["webSocketDebuggerUrl"].as_str())
+                    .ok_or("sem pagina")?
+                    .to_string();
+                let (ws, _) = tungstenite::connect(url.as_str()).map_err(|e| e.to_string())?;
+                if let tungstenite::stream::MaybeTlsStream::Plain(s) = ws.get_ref() {
+                    s.set_read_timeout(Some(Duration::from_secs(10))).ok();
+                }
+                Ok(Cdp { ws, id: 0 })
+            })();
+            match r {
+                Ok(c) => return Ok(c),
+                Err(e) => ultimo_erro = e,
+            }
+        }
+        Err(format!("DevTools: {ultimo_erro}"))
+    }
+
+    /// Roda JavaScript na pagina de quem assiste e devolve o valor.
+    fn js(&mut self, expr: &str) -> Result<Value, String> {
+        self.id += 1;
+        let pedido = json!({"id": self.id, "method": "Runtime.evaluate", "params": {"expression": expr, "awaitPromise": true, "returnByValue": true}});
+        self.ws.send(tungstenite::Message::Text(pedido.to_string())).map_err(|e| e.to_string())?;
+        loop {
+            match self.ws.read().map_err(|e| e.to_string())? {
+                tungstenite::Message::Text(t) => {
+                    let v: Value = serde_json::from_str(&t).map_err(|e| e.to_string())?;
+                    if v["id"] == self.id {
+                        if let Some(ex) = v["result"]["exceptionDetails"].as_object() {
+                            return Err(format!("js: {}", ex.get("text").and_then(|x| x.as_str()).unwrap_or("erro")));
+                        }
+                        return Ok(v["result"]["result"]["value"].clone());
+                    }
+                }
+                tungstenite::Message::Close(_) => return Err("DevTools fechou".into()),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Uma pessoa assistindo PELO LINK PUBLICO (Cloudflare/SSH) num navegador de
+/// teste: mede o que ela ve (transporte, resolucao, quadros/s, banda, fluidez).
+fn espectador_real(hub: &Arc<Hub>, nome: &str, seguranca: crate::ajustes::Seguranca, seg: u64, base: &Opcoes) -> Value {
+    let mut aj = hub.ajustes.lock().unwrap().clone();
+    aj.seguranca = seguranca;
+    hub.aplicar_ajustes(aj);
+    let Some(link) = hub.link_completo().filter(|l| l.starts_with("https://")) else {
+        return json!({"cenario": nome, "erro": format!("sem link publico ({:?})", hub.link.lock().unwrap().erro)});
+    };
+    let pin = hub.sala().pin;
+    let provedor = hub.link.lock().unwrap().provedor.clone();
+    crate::log!("teste local: {nome} - espectador pelo link publico ({provedor})");
+    let c = midia::iniciar(hub.clone(), base.clone());
+    let porta = 9333;
+    let extra = vec![format!("--remote-debugging-port={porta}")];
+    let Some(nav) = Navegador::abrir_com(&link, false, "telalink-teste-espectador", &extra) else {
+        midia::parar(hub, &c);
+        return json!({"cenario": nome, "erro": "navegador de teste nao abriu"});
+    };
+    let mut amostras = Vec::new();
+    let mut erro = String::new();
+    match Cdp::conectar(porta) {
+        Ok(mut cdp) => {
+            let entrar = format!(
+                "(() => {{ const p = document.getElementById('pin'); p.value = '{pin}'; p.dispatchEvent(new Event('input', {{bubbles: true}})); document.getElementById('btnJoin').click(); return true; }})()"
+            );
+            if let Err(e) = cdp.js(&entrar) {
+                erro = e;
+            }
+            std::thread::sleep(Duration::from_secs(8)); // entra, negocia e comeca a imagem
+            *c.medidas.lock().unwrap() = Medidas::new(Instant::now());
+            for _ in 0..seg {
+                std::thread::sleep(Duration::from_secs(1));
+                let leitura = "(async () => { const t = window.__telalink; if (!t) return null; \
+                    return { transporte: t.transport, quadros: await t.framesReceived(), q: await t.quality(), fluidez: t.smoothness(), \
+                    reconectando: t.reconnecting, buffer: t.playout() }; })()";
+                match cdp.js(leitura) {
+                    Ok(v) => amostras.push(v),
+                    Err(e) => {
+                        erro = e;
+                        break;
+                    }
+                }
+            }
+            if let Ok(d) = cdp.js("JSON.stringify(window.__telalink && window.__telalink.diag)") {
+                amostras.push(json!({"diag": d}));
+            }
+        }
+        Err(e) => erro = e,
+    }
+    let fps = c.opcoes().fps;
+    let rel = c.medidas.lock().unwrap().relatorio(fps);
+    let m = hub.midia.lock().unwrap().clone();
+    let transportes: Vec<String> = hub.pessoas.lock().unwrap().values().map(|p| p.transporte.clone()).collect();
+    drop(nav);
+    std::thread::sleep(Duration::from_secs(1));
+    midia::parar(hub, &c);
+    // Resumo do que a pessoa recebeu (ignora as primeiras leituras).
+    let qs: Vec<&Value> = amostras.iter().filter_map(|a| a.get("q")).filter(|q| !q.is_null()).collect();
+    let col = |k: &str| -> Vec<f32> { qs.iter().filter_map(|q| q[k].as_f64()).map(|x| x as f32).filter(|x| *x > 0.0).collect() };
+    json!({
+        "cenario": nome,
+        "link": provedor,
+        "erro": erro,
+        "transportes_no_host": transportes,
+        "transporte_visto": amostras.iter().rev().find_map(|a| a["transporte"].as_str()).unwrap_or(""),
+        "recebido_fps": resumo_de(col("fps")),
+        "recebido_mbps": resumo_de(col("bps").into_iter().map(|b| b / 1_000_000.0).collect()),
+        "recebido_altura": resumo_de(col("height")),
+        "fluidez": amostras.iter().rev().find_map(|a| a.get("fluidez").cloned()).unwrap_or(Value::Null),
+        "codificador": m.codificador, "enviando": format!("{}x{}", m.largura, m.altura), "kbps_codificador": m.kbps,
+        "transmissor": rel,
+        "amostras": amostras,
+    })
+}
+
 fn todos_cenarios(hub: &Arc<Hub>, seg: u64, pagina: Option<PathBuf>) -> Value {
     let mut resultados = Vec::new();
     let base = Opcoes { fonte: Fonte::Tela(0), altura_max: 1080, fps: 60, som: Som::Computador, ..Opcoes::default() };
+
+    // PRIMEIRO o que mais importa: uma pessoa assistindo pelo link publico,
+    // direta (P2P) e pela retransmissao, com um video tocando na tela.
+    let ajustes_antes = hub.ajustes.lock().unwrap().clone();
+    for _ in 0..90 {
+        if hub.link.lock().unwrap().estado == "pronto" {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let video = pagina.as_ref().filter(|p| p.exists()).and_then(|p| Navegador::abrir(p, false));
+    resultados.push(espectador_real(hub, "pessoa_pelo_link_direta_p2p", crate::ajustes::Seguranca::Padrao, seg + 8, &base));
+    resultados.push(espectador_real(hub, "pessoa_pelo_link_retransmissao", crate::ajustes::Seguranca::Maxima, seg + 8, &base));
+    drop(video);
+    hub.aplicar_ajustes(ajustes_antes);
 
     resultados.push(cenario(hub, "tela_1080p_60_placa", base.clone(), seg, vec![]));
     resultados.push(cenario(hub, "tela_1080p_30_placa", Opcoes { fps: 30, ..base.clone() }, seg, vec![]));
@@ -340,7 +501,13 @@ fn todos_cenarios(hub: &Arc<Hub>, seg: u64, pagina: Option<PathBuf>) -> Value {
     if let Some(p) = &pagina {
         cenarios_de_video(hub, seg, p, &base, &mut resultados);
     }
-    resultados.push(cenario(hub, "tela_720p_30_processador", Opcoes { altura_max: 720, fps: 30, so_software: true, ..base.clone() }, seg, vec![]));
+    resultados.push(cenario(
+        hub,
+        "tela_720p_30_processador",
+        Opcoes { altura_max: 720, fps: 30, codificador: midia::Processamento::Processador, ..base.clone() },
+        seg,
+        vec![],
+    ));
     json!({
         "versao": env!("CARGO_PKG_VERSION"),
         "segundos_por_cenario": seg,

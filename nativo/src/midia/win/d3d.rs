@@ -27,7 +27,7 @@ pub struct D3d {
 /// adaptadores virtuais (Parsec, Meta Quest, area de trabalho remota): o
 /// adaptador "padrao" pode ser um deles, sem codificador de video - e tudo
 /// cairia no processador, com travadas.
-fn melhor_adaptador() -> Option<(IDXGIAdapter, String)> {
+fn melhor_adaptador(fabricante: Option<&str>) -> Option<(IDXGIAdapter, String)> {
     unsafe {
         let f: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
         let mut melhor: Option<(IDXGIAdapter, String, usize)> = None;
@@ -40,6 +40,17 @@ fn melhor_adaptador() -> Option<(IDXGIAdapter, String)> {
             todos.push(format!("{nome} ({mb} MB)"));
             if d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || d.DedicatedVideoMemory == 0 {
                 continue;
+            }
+            // Placa escolhida nas Configuracoes (ex.: so Intel); sem ela, a de mais memoria.
+            if let Some(f) = fabricante {
+                let n = nome.to_lowercase();
+                let ok = match f {
+                    "amd" => n.contains("amd") || n.contains("radeon"),
+                    outro => n.contains(outro),
+                };
+                if !ok {
+                    continue;
+                }
             }
             if melhor.as_ref().map(|m| d.DedicatedVideoMemory > m.2).unwrap_or(true) {
                 if let Ok(base) = a.cast::<IDXGIAdapter>() {
@@ -76,11 +87,11 @@ fn criar(
 }
 
 impl D3d {
-    pub fn novo() -> Result<Self, String> {
+    pub fn novo(fabricante: Option<&str>) -> Result<Self, String> {
         // 1) a melhor placa de video, com suporte a video (conversao e codificacao
         //    na GPU); 2) a placa padrao com video; 3) placa basica; 4) WARP
         //    (software) - so para nao parar.
-        let melhor = melhor_adaptador();
+        let melhor = melhor_adaptador(fabricante).or_else(|| melhor_adaptador(None));
         let video_flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
         let mut tentativas = Vec::new();
         if let Some((a, nome)) = &melhor {

@@ -6,8 +6,9 @@
 //! quadros/s, banda e tipo de conteudo. Tudo muda AO VIVO, sem derrubar quem
 //! assiste, e fica salvo para a proxima vez.
 
+use crate::ajustes::{Ajustes, ModoLink, Seguranca};
 use crate::estatisticas::Medidor;
-use crate::midia::{self, Controle, Fonte, ItemLista, Opcoes, Som, QUALIDADES};
+use crate::midia::{self, Controle, Fonte, ItemLista, Opcoes, Preset, Processamento, Som, QUALIDADES};
 use crate::App;
 use eframe::egui;
 use std::sync::atomic::Ordering;
@@ -47,6 +48,11 @@ struct Janela {
     aviso: Option<(String, Instant)>,
     /// Desde quando a imagem enviada esta praticamente toda preta.
     preto_desde: Option<Instant>,
+    /// Aba "Configuracoes" aberta.
+    config: bool,
+    /// Rascunho das Configuracoes (aplica no botao "Salvar").
+    rascunho: Ajustes,
+    mostrar_token: bool,
 }
 
 pub fn rodar(app: App, op: Opcoes) {
@@ -71,6 +77,9 @@ pub fn rodar(app: App, op: Opcoes) {
                 ultima_medida: Instant::now(),
                 aviso: None,
                 preto_desde: None,
+                config: false,
+                rascunho: Ajustes::default(),
+                mostrar_token: false,
             }))
         }),
     );
@@ -249,9 +258,48 @@ fn controles(ui: &mut egui::Ui, op: &mut Opcoes, l: &Listas) {
         });
         ui.end_row();
     });
-    ui.collapsing("Avancado", |ui| {
-        ui.checkbox(&mut op.so_software, "Codificar pelo processador (diagnostico; mais pesado)");
+}
+
+/// Processamento (onde codifica) e preset: ficam nas Configuracoes, mas valem
+/// ao vivo como as outras opcoes da transmissao.
+fn controles_processamento(ui: &mut egui::Ui, op: &mut Opcoes, gpu: &str) {
+    egui::Grid::new("processamento").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+        ui.label("Codificar em");
+        egui::ComboBox::from_id_source("proc").width(260.0).selected_text(op.codificador.nome()).show_ui(ui, |ui| {
+            for p in [Processamento::Automatico, Processamento::Nvidia, Processamento::Amd, Processamento::Intel, Processamento::Processador] {
+                ui.selectable_value(&mut op.codificador, p, p.nome());
+            }
+        });
+        ui.end_row();
+        ui.label("Preset");
+        egui::ComboBox::from_id_source("preset").width(260.0).selected_text(op.preset.nome()).show_ui(ui, |ui| {
+            for p in [Preset::Velocidade, Preset::Equilibrado, Preset::Qualidade, Preset::Maxima] {
+                ui.selectable_value(&mut op.preset, p, p.nome());
+            }
+        });
+        ui.end_row();
     });
+    if !gpu.is_empty() {
+        ui.small(format!("Placa em uso: {gpu}"));
+    }
+    ui.small(
+        "Na placa de video, tudo fica nela: a captura (Windows Graphics Capture) entrega a imagem na memoria da placa, \
+         a conversao de cor usa o motor de video da placa e a compressao usa o codificador dedicado (NVENC na NVIDIA). \
+         A imagem nunca passa pelo processador. CUDA nao acelera nada disso: a NVENC e um circuito separado dos nucleos CUDA.",
+    );
+    if op.codificador == Processamento::Processador {
+        ui.colored_label(AMARELO, "No processador a imagem fica mais pesada e menos fluida. Use so se a placa der problema.");
+    }
+}
+
+fn nome_link(m: ModoLink) -> &'static str {
+    match m {
+        ModoLink::Automatico => "Automatico (Cloudflare; sem ele, SSH)",
+        ModoLink::Cloudflare => "Cloudflare rapido (endereco aleatorio)",
+        ModoLink::CloudflarePessoal => "Cloudflare pessoal (seu dominio)",
+        ModoLink::Ssh => "SSH do Windows (localhost.run, mais lento)",
+        ModoLink::SoLocal => "So neste computador / rede local",
+    }
 }
 
 impl Janela {
@@ -338,8 +386,20 @@ impl eframe::App for Janela {
         });
 
         egui::CentralPanel::default().show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui.selectable_label(!self.config, egui::RichText::new("📺 Transmissao").strong()).clicked() {
+                    self.config = false;
+                }
+                if ui.selectable_label(self.config, egui::RichText::new("⚙ Configuracoes").strong()).clicked() && !self.config {
+                    self.config = true;
+                    self.rascunho = hub.ajustes.lock().unwrap().clone();
+                }
+            });
+            ui.separator();
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                if self.ctrl.is_none() {
+                if self.config {
+                    self.tela_config(ui, &m);
+                } else if self.ctrl.is_none() {
                     self.tela_inicial(ui, ctx);
                 } else {
                     self.tela_ao_vivo(ui, ctx, &m);
@@ -357,6 +417,104 @@ impl eframe::App for Janela {
 }
 
 impl Janela {
+    fn tela_config(&mut self, ui: &mut egui::Ui, m: &crate::hub::InfoMidia) {
+        let hub = self.app.hub.clone();
+        // ------------------------------------------------ processamento (vale na hora)
+        ui.label(egui::RichText::new("Processamento").strong());
+        let mut novo = self.op.clone();
+        controles_processamento(ui, &mut novo, &m.gpu);
+        self.aplicar(novo);
+        ui.add_space(10.0);
+
+        // ------------------------------------------------ link
+        let r = &mut self.rascunho;
+        ui.label(egui::RichText::new("Link externo").strong());
+        egui::ComboBox::from_id_source("link").width(330.0).selected_text(nome_link(r.link)).show_ui(ui, |ui| {
+            for x in [ModoLink::Automatico, ModoLink::Cloudflare, ModoLink::CloudflarePessoal, ModoLink::Ssh, ModoLink::SoLocal] {
+                ui.selectable_value(&mut r.link, x, nome_link(x));
+            }
+        });
+        if r.link == ModoLink::CloudflarePessoal {
+            egui::Grid::new("cfpessoal").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                ui.label("Endereco");
+                ui.add(egui::TextEdit::singleline(&mut r.cf_endereco).hint_text("tela.seudominio.com.br").desired_width(260.0));
+                ui.end_row();
+                ui.label("Token do tunel");
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut r.cf_token).password(!self.mostrar_token).hint_text("eyJ... (painel Zero Trust)").desired_width(200.0),
+                    );
+                    ui.checkbox(&mut self.mostrar_token, "ver");
+                });
+                ui.end_row();
+            });
+            ui.small(
+                "No painel Cloudflare Zero Trust: Networks > Tunnels > Criar tunel (cloudflared). Copie o token e, em \"Public Hostname\", \
+                 aponte seu endereco para http://localhost:8081. O token fica so neste computador.",
+            );
+        }
+        ui.small("Cloudflare e o mais rapido para quem esta longe; o TelaLink usa o cloudflared OFICIAL (assinatura da Cloudflare conferida).");
+        ui.add_space(10.0);
+
+        // ------------------------------------------------ seguranca
+        ui.label(egui::RichText::new("Seguranca e criptografia").strong());
+        ui.radio_value(&mut r.seguranca, Seguranca::Padrao, "Padrao: conexao direta (P2P) - melhor imagem e menos atraso");
+        ui.small("    A imagem vai direto do seu PC para quem assiste (WebRTC, criptografado com DTLS-SRTP), sem passar pelo link. Quem nao conseguir, recebe pela retransmissao.");
+        ui.radio_value(&mut r.seguranca, Seguranca::Maxima, "Maxima: so retransmissao com criptografia de ponta a ponta");
+        ui.small("    Tudo passa pelo link cifrado com AES-256-GCM e a chave so existe no link que voce envia - nem o tunel ve a imagem. Mais atraso e depende da velocidade do link.");
+        if r.seguranca == Seguranca::Padrao {
+            ui.horizontal(|ui| {
+                ui.label("Conexoes diretas ate");
+                ui.add(egui::Slider::new(&mut r.max_direto, 0..=10).suffix(" pessoas"));
+            });
+            ui.small("    Cada conexao direta usa a sua internet de envio (ex.: 3 pessoas a 8 Mbps = 24 Mbps de upload). As demais vao pela retransmissao.");
+        }
+        ui.add_space(6.0);
+        let mudou = *r != *hub.ajustes.lock().unwrap();
+        ui.horizontal(|ui| {
+            if ui.add_enabled(mudou, egui::Button::new("💾 Salvar e aplicar")).clicked() {
+                let antes = hub.ajustes.lock().unwrap().clone();
+                let novo = self.rascunho.clone();
+                hub.aplicar_ajustes(novo.clone());
+                if antes.muda_link(&novo) {
+                    crate::tunel::religar(&hub, self.app.porta);
+                    hub.evento("Link externo reiniciado com as novas configuracoes (envie o convite de novo se o endereco mudar).");
+                }
+                self.avisar("Configuracoes salvas.");
+            }
+            if mudou && ui.button("Desfazer").clicked() {
+                self.rascunho = hub.ajustes.lock().unwrap().clone();
+            }
+        });
+        ui.add_space(10.0);
+
+        // ------------------------------------------------ sala
+        ui.label(egui::RichText::new("Sala, PIN e chave").strong());
+        ui.horizontal(|ui| {
+            if ui.button("↻ Novo PIN").on_hover_text("Quem ja assiste continua").clicked() {
+                let p = hub.novo_pin();
+                self.avisar(format!("Novo PIN: {p}"));
+            }
+            let mut trancada = hub.trancada.load(Ordering::Relaxed);
+            if ui.checkbox(&mut trancada, "Trancar sala").changed() {
+                hub.trancada.store(trancada, Ordering::Relaxed);
+            }
+            if ui
+                .add_enabled(self.ctrl.is_none(), egui::Button::new("Gerar link e chave novos"))
+                .on_hover_text("Troca a chave de criptografia: quem tem o link antigo nao entra mais")
+                .clicked()
+            {
+                hub.link_novo();
+                self.avisar("Link e chave novos gerados.");
+            }
+        });
+        ui.small(format!(
+            "Limites: {} pessoas por sala; {} PINs errados seguidos pausam novas entradas por 5 minutos.",
+            crate::hub::MAX_PESSOAS,
+            crate::hub::MAX_TENTATIVAS_PIN
+        ));
+    }
+
     fn tela_inicial(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let hub = self.app.hub.clone();
         if !midia::suportado() {
@@ -465,13 +623,19 @@ impl Janela {
         self.sala(ui, ctx);
         ui.add_space(4.0);
         ui.label(egui::RichText::new("Quem esta assistindo").strong());
-        let pessoas: Vec<(String, u64)> = hub.pessoas.lock().unwrap().iter().map(|(id, p)| (id.clone(), p.desde.elapsed().as_secs())).collect();
+        let pessoas: Vec<(String, u64, String)> =
+            hub.pessoas.lock().unwrap().iter().map(|(id, p)| (id.clone(), p.desde.elapsed().as_secs(), p.transporte.clone())).collect();
         if pessoas.is_empty() {
             ui.label("Ninguem ainda. Envie o convite.");
         }
-        for (i, (id, s)) in pessoas.iter().enumerate() {
+        for (i, (id, s, t)) in pessoas.iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.label(format!("Pessoa {} - ha {} min", i + 1, s / 60));
+                let como = match t.as_str() {
+                    "retransmissao" => "pela retransmissao (link)",
+                    "conectando" | "" => "conectando...",
+                    _ => "direta (P2P)",
+                };
+                ui.label(format!("Pessoa {} - ha {} min - {como}", i + 1, s / 60));
                 if ui.small_button("Remover").clicked() {
                     hub.remover(id);
                 }

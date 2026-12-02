@@ -46,6 +46,71 @@ pub enum Som {
     },
 }
 
+/// Onde a imagem e convertida e codificada.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Processamento {
+    /// A melhor placa de video do PC (NVIDIA NVENC, AMD AMF ou Intel Quick Sync).
+    #[default]
+    Automatico,
+    Nvidia,
+    Amd,
+    Intel,
+    /// Tudo no processador (mais pesado; so para diagnostico ou PC sem placa).
+    Processador,
+}
+
+impl Processamento {
+    pub fn nome(self) -> &'static str {
+        match self {
+            Processamento::Automatico => "Placa de video (automatico)",
+            Processamento::Nvidia => "NVIDIA (NVENC)",
+            Processamento::Amd => "AMD (AMF)",
+            Processamento::Intel => "Intel (Quick Sync)",
+            Processamento::Processador => "Processador (CPU)",
+        }
+    }
+    /// Trecho do nome do codificador da placa (filtro); None = qualquer.
+    pub fn fabricante(self) -> Option<&'static str> {
+        match self {
+            Processamento::Nvidia => Some("nvidia"),
+            Processamento::Amd => Some("amd"),
+            Processamento::Intel => Some("intel"),
+            _ => None,
+        }
+    }
+}
+
+/// Preset do codificador da placa (vira o "QualityVsSpeed" da Media Foundation,
+/// que a NVENC traduz para os presets P1..P7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Preset {
+    Velocidade,
+    Equilibrado,
+    /// Padrao: placas atuais codificam 1080p60 com folga no capricho alto.
+    #[default]
+    Qualidade,
+    Maxima,
+}
+
+impl Preset {
+    pub fn nome(self) -> &'static str {
+        match self {
+            Preset::Velocidade => "Velocidade (menos carga)",
+            Preset::Equilibrado => "Equilibrado",
+            Preset::Qualidade => "Qualidade",
+            Preset::Maxima => "Qualidade maxima",
+        }
+    }
+    pub fn valor(self) -> u32 {
+        match self {
+            Preset::Velocidade => 20,
+            Preset::Equilibrado => 50,
+            Preset::Qualidade => 80,
+            Preset::Maxima => 100,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Opcoes {
@@ -57,8 +122,10 @@ pub struct Opcoes {
     pub banda_max: u32,
     /// Texto/detalhes (prioriza nitidez) em vez de movimento (prioriza fluidez).
     pub detalhe: bool,
-    /// Codificar pelo processador mesmo com placa de video (diagnostico).
-    pub so_software: bool,
+    /// Onde codificar: placa de video (qual) ou processador.
+    pub codificador: Processamento,
+    /// Capricho do codificador da placa: mais qualidade x menos carga.
+    pub preset: Preset,
     pub som: Som,
     /// Volume do som enviado, 0 a 200 (%).
     pub volume: u32,
@@ -78,7 +145,8 @@ impl Default for Opcoes {
             fps: 30,
             banda_max: 0,
             detalhe: false,
-            so_software: false,
+            codificador: Processamento::Automatico,
+            preset: Preset::Qualidade,
             som: Som::Computador,
             volume: 100,
             mudo: false,
