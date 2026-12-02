@@ -220,6 +220,9 @@ pub fn programas() -> Vec<ItemLista> {
     }
 }
 
+/// Liga coletas extras so do teste local (miniaturas da imagem enviada).
+pub static DIAGNOSTICO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Relogio comum dos horarios dos pacotes (microssegundos).
 #[allow(dead_code)]
 pub fn relogio_us() -> i64 {

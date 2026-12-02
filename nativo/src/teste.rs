@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 
 pub const TITULO: &str = "TelaLink - teste local";
 
+static PASTA_MINIATURAS: Mutex<Option<PathBuf>> = Mutex::new(None);
+
 #[derive(Default)]
 struct Chegadas {
     video: u64,
@@ -139,6 +141,13 @@ fn cenario(hub: &Arc<Hub>, nome: &str, op: Opcoes, seg: u64, acoes: Vec<(u64, &'
     let segundos = inicio.elapsed().as_secs_f32();
     let fps = c.opcoes().fps;
     let rel = c.medidas.lock().unwrap().relatorio(fps);
+    // Miniatura do que estava saindo (PGM em tons de cinza) ao lado do relatorio.
+    if let (Some((w, h, px)), Some(pasta)) = (c.medidas.lock().unwrap().miniatura.take(), PASTA_MINIATURAS.lock().unwrap().clone()) {
+        let mut arq = format!("P5\n{w} {h}\n255\n").into_bytes();
+        arq.extend_from_slice(&px);
+        let _ = std::fs::create_dir_all(&pasta);
+        let _ = std::fs::write(pasta.join(format!("{nome}.pgm")), arq);
+    }
     let (cpu, ram) = medidor.medir();
     let m = hub.midia.lock().unwrap().clone();
     let chegada = esp.encerrar(hub, segundos);
@@ -280,8 +289,8 @@ fn cenarios_de_video(hub: &Arc<Hub>, seg: u64, pagina: &std::path::Path, base: &
         }
     }
     // YouTube de verdade (video publico, sem DRM), no navegador de teste.
-    if let Some(nav) = Navegador::abrir_url("https://www.youtube.com/embed/aqz-KE-bpKQ?autoplay=1&mute=0", false) {
-        std::thread::sleep(Duration::from_secs(4)); // propaganda/carregamento
+    if let Some(nav) = Navegador::abrir_url("https://www.youtube.com/watch?v=aqz-KE-bpKQ", false) {
+        std::thread::sleep(Duration::from_secs(8)); // carregamento/propaganda
         if let Some((id, titulo)) = nav.janela() {
             let op =
                 Opcoes { fonte: Fonte::Janela { id, titulo }, fps: 30, som: Som::Programa { pid: nav.filho.id(), nome: nav.nome.clone() }, ..base.clone() };
@@ -376,6 +385,8 @@ impl eframe::App for Animacao {
 }
 
 pub fn rodar(hub: Arc<Hub>, seg: u64, arquivo: PathBuf, pagina: Option<PathBuf>) {
+    midia::DIAGNOSTICO.store(true, std::sync::atomic::Ordering::Relaxed);
+    *PASTA_MINIATURAS.lock().unwrap() = arquivo.parent().map(|p| p.join("telalink-nativo-miniaturas"));
     let opcoes = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([960.0, 540.0]).with_position([40.0, 40.0]).with_title(TITULO),
         vsync: true,

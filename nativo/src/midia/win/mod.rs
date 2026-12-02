@@ -485,6 +485,11 @@ fn laco_video(hub: &Hub, c: &Controle) -> Result<(), String> {
                 if let Some(x) = preto {
                     md.brilho(x.0, x.1);
                 }
+                if let Some(mini) = p.brilho.as_mut().and_then(|b| b.ultima_miniatura.take()) {
+                    md.miniatura = Some(mini);
+                } else if let (true, Some(i), Caminho::Cpu { nv12, .. }) = (super::DIAGNOSTICO.load(Ordering::Relaxed), ultimo, &p.caminho) {
+                    md.miniatura = Some(conversor::miniatura(&nv12[i], p.dst.0 as usize, p.dst.1 as usize, p.dst.0 as usize));
+                }
                 md.engasgos(p.fps)
             };
             let mut m = hub.midia.lock().unwrap();

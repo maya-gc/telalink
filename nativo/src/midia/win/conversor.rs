@@ -193,6 +193,18 @@ pub fn medir_preto(y: &[u8], w: usize, h: usize, passo: usize) -> (f32, f32) {
     (pretos as f32 / n as f32, soma as f32 / n as f32)
 }
 
+/// Miniatura em tons de cinza (1/8 do tamanho) do plano Y - so no teste local.
+pub fn miniatura(y: &[u8], w: usize, h: usize, passo: usize) -> (usize, usize, Vec<u8>) {
+    let (mw, mh) = (w / 8, h / 8);
+    let mut v = Vec::with_capacity(mw * mh);
+    for lin in 0..mh {
+        for col in 0..mw {
+            v.push(y.get(lin * 8 * passo + col * 8).copied().unwrap_or(0));
+        }
+    }
+    (mw, mh, v)
+}
+
 /// Diagnostico de "tela preta" no caminho da GPU: copia a imagem ja reduzida
 /// (NV12) para a memoria e so le no segundo seguinte - a placa nunca espera.
 pub struct Brilho {
@@ -200,12 +212,13 @@ pub struct Brilho {
     w: u32,
     h: u32,
     copiada: bool,
+    pub ultima_miniatura: Option<(usize, usize, Vec<u8>)>,
 }
 
 impl Brilho {
     pub fn novo(d3d: &D3d, w: u32, h: u32) -> Result<Self, String> {
         let leitura = textura(d3d, w, h, DXGI_FORMAT_NV12, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ.0 as u32)?;
-        Ok(Brilho { leitura, w, h, copiada: false })
+        Ok(Brilho { leitura, w, h, copiada: false, ultima_miniatura: None })
     }
 
     /// Le a copia anterior (se houver) e copia `atual` para a proxima leitura.
@@ -217,6 +230,9 @@ impl Brilho {
                 if d3d.ctx.Map(&self.leitura, 0, D3D11_MAP_READ, 0, Some(&mut m)).is_ok() {
                     let y = std::slice::from_raw_parts(m.pData as *const u8, m.RowPitch as usize * self.h as usize);
                     r = Some(medir_preto(y, self.w as usize, self.h as usize, m.RowPitch as usize));
+                    if crate::midia::DIAGNOSTICO.load(std::sync::atomic::Ordering::Relaxed) {
+                        self.ultima_miniatura = Some(miniatura(y, self.w as usize, self.h as usize, m.RowPitch as usize));
+                    }
                     d3d.ctx.Unmap(&self.leitura, 0);
                 }
             }

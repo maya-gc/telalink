@@ -30,6 +30,8 @@ pub struct Medidas {
     pub pico_som: f32,
     /// (fracao preta, brilho medio) da imagem enviada, 1x por segundo.
     brilhos: Vec<(f32, f32)>,
+    /// Ultima miniatura (largura, altura, cinza) da imagem enviada - teste local.
+    pub miniatura: Option<(usize, usize, Vec<u8>)>,
     pub faltas_som: u64,
     /// Intervalo entre quadros que SAIRAM do codificador (ms, relogio real).
     intervalos: VecDeque<f32>,
@@ -84,6 +86,7 @@ impl Medidas {
             blocos_com_som: 0,
             pico_som: 0.0,
             brilhos: Vec::new(),
+            miniatura: None,
             faltas_som: 0,
             intervalos: VecDeque::new(),
             intervalos_ts: VecDeque::new(),
